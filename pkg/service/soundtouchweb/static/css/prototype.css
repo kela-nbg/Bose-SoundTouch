@@ -40,7 +40,7 @@ main.at-shell:focus { outline: none; }
 .at-preview h1 { font-size: clamp(1.65rem, 5vw, 2.45rem); line-height: 1.15; }
 .at-preview h2 { font-size: 1.1rem; line-height: 1.25; }
 
-.at-context, .at-device-status {
+.at-pairing, .at-context, .at-device-status {
     color: var(--at-muted);
     margin-block: .75rem;
 }
@@ -101,23 +101,45 @@ main.at-shell:focus { outline: none; }
 
 .at-controls {
     flex-wrap: wrap;
+    gap: .45rem;
     margin-block: .85rem .25rem;
     color: var(--at-muted);
 }
 
 .at-controls button {
-    min-width: 2rem;
-    min-height: 2rem;
-    color: inherit;
-    border: 1px solid var(--at-line);
-    border-radius: .4rem;
+    display: grid;
+    place-items: center;
+    width: 2.55rem;
+    min-width: 2.55rem;
+    min-height: 2.55rem;
+    padding: 0;
+    color: #d7e1e6;
+    background: #222c34;
+    border: 1px solid #40505a;
+    border-radius: 50%;
 }
 
-.at-controls :disabled { cursor: default; opacity: .7; }
+.at-transport-icon {
+    width: 1rem;
+    height: 1rem;
+    fill: currentColor;
+}
+
+.at-controls button[aria-label="Play or pause"] {
+    color: var(--at-accent);
+    background: #263b3d;
+    border-color: #52716e;
+}
+
+.at-controls button:disabled { cursor: default; opacity: .78; }
+
+.at-controls label { font-size: .8rem; }
+.at-controls input { width: 4.5rem; }
 
 .at-row, .at-back {
     min-height: 44px;
-    color: var(--at-accent);
+    color: #d7e1e6;
+    text-decoration: none;
 }
 
 .at-row {
@@ -125,9 +147,20 @@ main.at-shell:focus { outline: none; }
     margin-top: .3rem;
 }
 
-.at-row span:last-child { margin-left: auto; }
-.at-back { display: inline-flex; align-items: center; margin-bottom: .6rem; }
-.at-preview a:hover { text-decoration: underline; }
+.at-row span:last-child { margin-left: auto; color: var(--at-accent); }
+.at-back {
+    display: inline-flex;
+    align-items: center;
+    gap: .4rem;
+    margin-bottom: .7rem;
+    padding: .3rem .72rem;
+    background: #1a232b;
+    border: 1px solid var(--at-line);
+    border-radius: 999px;
+    font-size: .9rem;
+}
+
+.at-preview a:hover { color: var(--at-accent); }
 .at-preview a:focus-visible { outline: 2px solid var(--at-accent); outline-offset: 3px; }
 
 @media (min-width: 46rem) {

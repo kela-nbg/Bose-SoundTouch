@@ -16,6 +16,22 @@ function Reachability({ device }) {
     </span>`;
 }
 
+function TransportIcon({ type }) {
+    if (type === 'previous') {
+        return html`<svg class="at-transport-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M18 5v14L7 12z" /><path d="M5 5v14" />
+        </svg>`;
+    }
+    if (type === 'next') {
+        return html`<svg class="at-transport-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M6 5v14l11-7z" /><path d="M19 5v14" />
+        </svg>`;
+    }
+    return html`<svg class="at-transport-icon" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M8 5v14l11-7z" />
+    </svg>`;
+}
+
 function Playback({ device: { playback: { title, subtitle, source } } }) {
     const sourceName = sources.find(({ type }) => type === source)?.name || source;
 
@@ -27,14 +43,16 @@ function Playback({ device: { playback: { title, subtitle, source } } }) {
         </div>
     </div>
     <div class="at-controls">
-        <button type="button" disabled aria-label="Previous track">⏮</button>
-        <button type="button" disabled aria-label="Play or pause">▶</button>
-        <button type="button" disabled aria-label="Next track">⏭</button>
+        <button type="button" disabled aria-label="Previous track"><${TransportIcon} type="previous" /></button>
+        <button type="button" disabled aria-label="Play or pause"><${TransportIcon} type="play" /></button>
+        <button type="button" disabled aria-label="Next track"><${TransportIcon} type="next" /></button>
+        <label>Volume <input type="range" min="0" max="100" value="35" disabled /></label>
     </div>`;
 }
 
 function Overview() {
     return html`<h1>Devices</h1>
+        <p class="at-pairing"><span aria-hidden="true">◇</span> Pairing status · No devices paired</p>
         <div class="at-grid">
             ${devices.map(device => html`<article class="at-panel" key=${device.id}>
                 <div class="at-card-header"><h2>${device.name}</h2><${Reachability} device=${device} /></div>
