@@ -43,6 +43,19 @@
     <body>
         <div id="app"></div>
         <p style="display:none">Bose SoundTouch Toolkit</p>
-        <script type="module" src="/app/static/js/app.js"></script>
+        <script>
+            var preview = new URLSearchParams(location.search).get('ui') === 'prototype';
+            if (preview) {
+                var previewStyles = document.createElement('link');
+                previewStyles.rel = 'stylesheet';
+                previewStyles.href = '/app/static/css/prototype.css';
+                document.head.appendChild(previewStyles);
+            }
+
+            var appEntry = document.createElement('script');
+            appEntry.type = 'module';
+            appEntry.src = preview ? '/app/static/js/prototypeApp.js' : '/app/static/js/app.js';
+            document.body.appendChild(appEntry);
+        </script>
     </body>
 </html>
