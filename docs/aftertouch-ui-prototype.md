@@ -15,13 +15,28 @@ The preview loads bundled UI assets and has no live API integration. Navigation
 changes only the URL fragment and sends no device commands. To return to the
 existing UI, open `/app/` or remove `ui=prototype` from the URL.
 
+## Captured preview screenshots
+
+The screenshots were rendered with Google Chrome 159 against a temporary local
+static server serving only this branch's embedded UI assets—no AfterTouch
+backend, device discovery, or speakers. The viewports are 390×844 at DPR 2 and
+1024×768 at DPR 1.
+
+![Prototype overview at mobile viewport](screenshots/aftertouch-ui-mobile.png)
+
+![Prototype overview at desktop viewport](screenshots/aftertouch-ui-desktop.png)
+
 ## Local verification
 
 Run `python3 -B -m unittest -v test_kew2_frontend` from the repository root.
 It invokes `make test-frontend`, including coverage for the two devices, each
 source route, explicit back destinations, and invalid fragments.
 
-For browser review, open the preview at an iPhone-width viewport and at desktop
-width. In the network inspector, verify that the preview requests only bundled
-assets and that browsing between the three levels makes no API requests.
-Open the default URL separately to check the existing application entry point.
+A Chrome 159 browser check exercised the prototype at 390×844 (DPR 2) and
+1024×768 (DPR 1). It verified one-column mobile/two-column desktop layout, both
+device detail pages, playback/preset/source sections, source navigation with
+retained device context, back navigation, exactly two test devices, and disabled
+playback/volume controls. The captured page made zero `/api/`, `/streaming/`, or
+`/bmx/` requests. This check served the static files locally without an
+AfterTouch backend or speaker. The default UI remains the unmodified default
+entry point; it was not started for this check.
