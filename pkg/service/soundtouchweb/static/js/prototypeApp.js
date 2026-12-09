@@ -1,41 +1,40 @@
 import { h, render } from 'preact';
 import htm from 'htm';
 import { SourceIcon } from './sourceIcons.js';
-import { devices, sources } from './prototypeData.js';
+import { loadDevices, sources } from './prototypeData.js';
 import { devicePath, resolveRoute, sourcePath } from './prototypeNavigation.mjs';
 
 const html = htm.bind(h);
 const root = document.getElementById('app');
+let devices = [];
+let inventoryMessage = 'Loading devices…';
 
 function Reachability({ device }) {
-    return html`<span class="at-status" data-reachable=${device.reachable}>
-        <span aria-hidden="true">${device.reachable ? '●' : '○'}</span>
-        ${device.reachable ? 'Reachable' : 'Offline'}
+    return html`<span class="at-status" data-reachable=${device.reach === 'Online'}>
+        <span aria-hidden="true">${device.reach === 'Online' ? '●' : '○'}</span>
+        ${device.reach}
     </span>`;
 }
 
-function Playback({ device }) {
-    const source = sources.find(({ type }) => type === device.source);
+function Playback({ device: { playback: { title, subtitle, source } } }) {
+    const sourceName = sources.find(({ type }) => type === source)?.name || source;
 
     return html`<div class="at-playing">
-        <img class="at-art" src=${'/app/static/img/' + device.artwork} alt="" width="76" height="76" />
         <div>
-            <strong>${device.title}</strong>
-            <div class="at-muted">${device.subtitle}</div>
-            <div class="at-source"><${SourceIcon} source=${source.type} className="at-icon" />${source.name}</div>
+            <strong>${title}</strong>
+            ${subtitle && html`<div class="at-muted">${subtitle}</div>`}
+            ${source && html`<div class="at-source"><${SourceIcon} source=${source} className="at-icon" />${sourceName}</div>`}
         </div>
     </div>
     <div class="at-controls">
         <button type="button" disabled aria-label="Previous track">⏮</button>
         <button type="button" disabled aria-label="Play or pause">▶</button>
         <button type="button" disabled aria-label="Next track">⏭</button>
-        <label>Volume <input type="range" min="0" max="100" value="35" disabled /></label>
     </div>`;
 }
 
 function Overview() {
     return html`<h1>Devices</h1>
-        <p class="at-pairing"><span aria-hidden="true">◇</span> Pairing status · No devices paired</p>
         <div class="at-grid">
             ${devices.map(device => html`<article class="at-panel" key=${device.id}>
                 <div class="at-card-header"><h2>${device.name}</h2><${Reachability} device=${device} /></div>
@@ -70,18 +69,22 @@ function Detail({ device }) {
 
 function showRoute() {
     const route = resolveRoute(location.hash, devices, sources);
+    const missingDevice = !inventoryMessage && route.level === 0 &&
+        location.hash.startsWith('#/devices/');
 
     render(html`<div class="at-preview">
         <header class="at-header">
             <div class="at-shell at-topbar">
                 <strong>AfterTouch</strong>
-                <span class="at-badge">Prototype · Test data</span>
+                <span class="at-badge">Prototype</span>
             </div>
         </header>
         <main class="at-shell" id="at-page" tabindex="-1">
             ${route.level > 0 && html`<a class="at-back" href=${route.back}>
                 ← ${route.level === 1 ? 'Back to devices' : `Back to ${route.device.name}`}
             </a>`}
+            <div class="at-muted" role="status">${inventoryMessage ||
+                (missingDevice ? 'Device unavailable.' : '')}</div>
             ${route.level === 0 && html`<${Overview} />`}
             ${route.level === 1 && html`<${Detail} device=${route.device} />`}
             ${route.level === 2 && html`
@@ -101,3 +104,21 @@ window.addEventListener('hashchange', () => {
     document.getElementById('at-page').focus();
     window.scrollTo(0, 0);
 });
+
+async function refreshDevices() {
+    try {
+        await loadDevices(fetch, nextDevices => {
+            devices = nextDevices;
+            inventoryMessage = devices.length ? '' : 'No devices found.';
+            showRoute();
+        });
+    } catch {
+        devices = [];
+        inventoryMessage = 'Device API unavailable. Retrying…';
+        showRoute();
+    } finally {
+        window.setTimeout(refreshDevices, 15000);
+    }
+}
+
+refreshDevices();
