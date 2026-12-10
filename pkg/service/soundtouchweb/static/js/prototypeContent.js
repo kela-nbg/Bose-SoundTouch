@@ -14,7 +14,7 @@ function account(source, value) {
     return !value || value === source ? '' : value;
 }
 
-function sourceItems(status) {
+export function sourceItems(status) {
     const sources = status?.sources;
     if (status?.sourcesStale === true || !sources || !Object.hasOwn(sources, 'SourceItem') ||
         (sources.SourceItem !== null && !Array.isArray(sources.SourceItem))) return null;
@@ -91,7 +91,7 @@ export function presetSlots(bank, status, absent = 'Unknown') {
     });
 }
 
-async function timedRead(read) {
+export async function timedRead(read) {
     const abort = new AbortController();
     let timer;
     try {
@@ -108,7 +108,7 @@ async function timedRead(read) {
     }
 }
 
-function checkedStatus(response, target) {
+export function checkedStatus(response, target) {
     const { info, status } = response?.data || {};
     return response?.success === true && info?.device_id === target.hardwareId &&
         status?.epoch === target.status.epoch && Number.isSafeInteger(status?.revision) &&

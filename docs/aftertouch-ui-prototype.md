@@ -509,3 +509,62 @@ Marge reassignment. No management setting is changed.
 The runner used local mocked and regression checks only. Poe's earlier live
 checks covered TuneIn navigation and Radio Browser search. No live playback,
 preset writes, favorite changes or deployment actions were performed by the runner.
+
+## AT-08 Bluetooth, Spotify and AUX
+
+The prototype offers dedicated source pages on each speaker. Opening a page
+only changes the view. Each page shares the speaker's playback summary and
+controls, which follow the current speaker status across source changes.
+Bluetooth connection is displayed separately from the active source. The
+connection label comes from the current Bluetooth now-playing status and
+stays unknown when the speaker supplies no recognized connection value.
+
+Bluetooth activation, Bluetooth pairing and AUX activation require an
+explicit button press. The prototype requires a unique ready inventory entry
+and rechecks standalone status before sending the existing command. Pairing
+also checks the selected speaker's settings support. Source actions are
+disabled in a zone or when standalone status is uncertain. Each action sends
+at most one write. Fresh, matching now-playing readback confirms activation
+or discoverability. Missing or unusable readback triggers an inventory
+refresh, while a changed route or target invalidates pending results. The
+prototype exposes no pairing-clear action.
+
+Poe's live inventory reported one ready Spotify entry on Wireless Link and
+Spotify unavailable on SoundTouch 10. Bluetooth was unavailable on both and
+AUX was ready on both. These are inventory observations. Spotify Connect
+and Spotify preset behavior remain unverified. The Spotify page uses the
+existing playback controls when the speaker reports supported playback.
+It has no Spotify login or source-start action. Music library, Internetradio
+and the existing physical preset flow remain available.
+
+### AT-08 acceptance checks
+
+| Case | Local evidence and live status |
+| --- | --- |
+| T01 Open Bluetooth | Mocked open sends no write. Live navigation pending. |
+| T02 Activate Bluetooth | Mocked explicit selection sends one write and requires newer matching readback. Poe reported Bluetooth unavailable on both speakers. |
+| T03 Explicit pairing | Mocked pairing checks speaker identity and settings support, then confirms discoverability. Live pairing pending approval on a supported speaker. |
+| T04 Connected | Mocked `CONNECTED` readback displays Connected independently of active source. Live readback pending. |
+| T05 Disconnected | Mocked `DISCONNECTED` displays Disconnected. Missing or unfamiliar values display Unknown. Live readback pending. |
+| T06 Bluetooth failure | Mocked rejection refreshes playback and sends no repeat write. Live failure pending. |
+| T07 Bluetooth transport | Local shared transport rules suppress media keys for Bluetooth. Live speaker controls pending approval. |
+| T08 Open Spotify | Mocked navigation and direct attempts to activate or pair send no write. Live navigation pending. |
+| T09 Connect | Poe's ready inventory entry leaves Connect unverified. Live Connect behavior pending. |
+| T10 Spotify unavailable | Poe reported Spotify unavailable on SoundTouch 10. Mocked inventory reproduces the per-speaker difference. |
+| T11 Spotify metadata and controls | Local rules expose supported transport for reported Spotify playback, and the shared playback component renders speaker metadata. Live playback pending. |
+| T12 AUX activation | Poe reported ready inventory on both speakers. Mocked selection confirms the requested AUX input from newer readback. Live activation pending approval. |
+| T13 No AUX | Missing, unavailable or ambiguous mock entries block activation. Live missing-AUX case pending. |
+| T14 Navigate | Mocked route changes send no writes and invalidate pending preflight. Browser navigation pending. |
+| T15 Zone | Mocked grouped context blocks source writes. Existing zone actions remain covered by regression tests. Live grouped case pending. |
+| T16 Unsupported zone | Mocked unknown zone or failed zone recheck blocks selection. Live uncertain zone case pending. |
+| T17 Offline | Mocked offline target blocks writes and projects unknown availability. Live offline transition pending. |
+| T18 Failed switch | Mocked rejection or invalid readback leaves activation unconfirmed and refreshes state. Live failure pending. |
+| T19 External switch | A mocked newer Spotify update wins over older AUX readback. Live external switch pending. |
+| T20 Mini-player on another source | The AUX page uses shared speaker playback and the mock transport follows current Spotify playback. Browser interaction pending. |
+| T21 Smartphone | Source buttons use wrapping layout with 44 px minimum targets. Smartphone rendering and interaction pending. |
+| T22 Previous prototype | Local navigation, controls, zones, presets, Radio and DLNA regressions passed. Browser smoke test pending. |
+| T23 Legacy UI | Local source availability, playback, presets and station browser regressions passed. Browser smoke test pending. |
+
+The runner checked Bluetooth first, Bluetooth and Spotify together, then all
+three blocks with the frontend regression suite. The runner performed no
+live probes or speaker operations.

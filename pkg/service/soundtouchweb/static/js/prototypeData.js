@@ -1,6 +1,7 @@
 import { api } from './api.js';
 import { connectDevices } from './deviceConnection.js';
 import { createPrototypeContent, detailSources } from './prototypeContent.js';
+import { createPrototypeSources } from './prototypeSources.js';
 import { createPrototypeZone, pairTopology, pairZoneRead } from './prototypeZone.js';
 
 export const sources = [
@@ -215,7 +216,7 @@ export function controlTargets(bound, physical, claims, reads, fresh) {
 
 export function startPrototypeLiveState({
     config, onChange, mergeDevicesSnapshot, mergeStatusUpdate, browser = window, readAPI = api,
-    groupingEnabled = false, detailId = () => null,
+    groupingEnabled = false, detailId = () => null, sourceRoute = () => null,
 }) {
     let inventory = {};
     let hasInventory = false;
@@ -256,6 +257,11 @@ export function startPrototypeLiveState({
     const blockedTransport = new Set();
     const content = createPrototypeContent({
         api: readAPI, acceptReadback, verifyTransport, detailId,
+        onChange: () => { if (!stopped) publish(); },
+    });
+
+    const sourceActions = createPrototypeSources({
+        api: readAPI, getRoute: sourceRoute, verifyTransport, acceptReadback, resync,
         onChange: () => { if (!stopped) publish(); },
     });
 
@@ -318,7 +324,27 @@ export function startPrototypeLiveState({
         const role = topology === 0 || topology === 1 ? (index === topology ? 'Leader' : 'Member')
             : route?.group ? (route.cardId === selected ? 'Leader' : 'Member')
                 : route ? 'Standalone' : 'Unknown';
+        const page = sourceRoute();
+        const sourceIndex = devices.findIndex(card => card.id === page?.cardId);
+        const sourceBinding = bound[sourceIndex];
+        const sourceControl = controls[sourceIndex];
+        const sourceStatusForPage = sourceBinding?.reach === 'Online' && liveReady && commandFresh
+            ? sourceBinding.device.status : null;
+        const hardwareId = sourceBinding?.device?.hardwareId;
+        const inventoryId = sourceStatusForPage?.sources?.DeviceID;
+        const playbackId = sourceStatusForPage?.nowPlaying?.DeviceID;
+        sourceActions.sync(page && {
+            ...page,
+            status: sourceStatusForPage && {
+                ...sourceStatusForPage,
+                sourcesStale: sourceStatusForPage.sourcesStale || Boolean(inventoryId && inventoryId !== hardwareId),
+                nowPlaying: playbackId && playbackId !== hardwareId ? null : sourceStatusForPage.nowPlaying,
+            },
+            target: liveReady ? sourceControl?.target : null,
+            transport: sourceControl?.transport,
+        });
         onChange({
+            source: sourceActions.state(),
             detail: binding && {
                 cardId: binding.card.id, role, presets: content.state(),
                 sources: detailSources(sourceStatus, sources),
@@ -452,11 +478,15 @@ export function startPrototypeLiveState({
     return Object.assign(() => {
         stopped = true;
         content.sync(null);
+        sourceActions.sync(null);
         grouping.stop();
         browser.document.removeEventListener('visibilitychange', onVisibilityChange);
         disconnect();
     }, {
         acceptReadback, verifyTransport, runGrouping: grouping.run,
         refreshDetail: publish, selectPreset: content.select,
+        runSource(action, route) {
+            if (!content.state().busy && !grouping.state().busy) return sourceActions.run(action, route);
+        },
     });
 }

@@ -466,3 +466,13 @@ main.at-shell:focus { outline: none; }
 .at-radio-item .tunein-item-desc {
     display: block;
 }
+
+.at-source-actions {
+    display: flex;
+    flex-wrap: wrap;
+}
+
+.at-source-actions button:disabled {
+    opacity: .55;
+    cursor: default;
+}
