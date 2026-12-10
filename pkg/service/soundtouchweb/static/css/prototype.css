@@ -357,9 +357,18 @@ main.at-shell:focus { outline: none; }
     top: 0;
     z-index: 1;
     margin-bottom: .8rem;
+    max-height: 45vh;
+    max-height: 45svh;
+    overflow: auto;
 }
 
-.at-library-controls .at-controls { margin-top: 0; }
+.at-library-controls summary {
+    cursor: pointer;
+    display: list-item;
+    min-height: 1.5rem;
+}
+
+.at-library-controls[open] .at-controls { margin-top: .5rem; }
 
 .at-library-nav, .at-library-filter {
     display: flex;
@@ -405,7 +414,3 @@ main.at-shell:focus { outline: none; }
 
 .at-library .tunein-play-btn { min-width: 44px; min-height: 44px; }
 .at-library .tunein-play-btn:disabled { opacity: .6; cursor: default; }
-
-@media (max-height: 30rem) {
-    .at-library-controls { position: static; }
-}

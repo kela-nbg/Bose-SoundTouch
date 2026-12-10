@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import { createPrototypeLibrary, filterLibraryEntries, libraryPlaybackReason } from '../static/js/prototypeLibrary.js';
-import { libraryDeviceId, sourcePath } from '../static/js/prototypeNavigation.mjs';
+import { createLibraryHistory, libraryDeviceId, sourcePath } from '../static/js/prototypeNavigation.mjs';
 
-const disk = { udn: 'disk', name: 'DiskStation', ready: true };
-const other = { udn: 'other', name: 'Other', ready: true };
+const disk = { udn: 'disk', name: 'DiskStation', ready: true, registered: true };
+const other = { udn: 'other', name: 'Other', ready: true, registered: true };
 const track = { name: 'Track', location: '/opaque%2Ftrack?x=1', type: 'track', playable: true };
 const folder = { name: 'Folder', location: '/container/0%2F7', type: 'dir', isDir: true, playable: true };
 const ok = data => ({ success: true, data });
@@ -22,8 +22,9 @@ function speaker(id = 'one', epoch = 1) {
     };
 }
 
-function fixture(overrides = {}) {
+function fixture(overrides = {}, onNavigate) {
     let device = speaker();
+    let relay;
     const calls = [];
     const reply = (changes = {}) => ok({
         info: { device_id: 'ONE' },
@@ -48,13 +49,16 @@ function fixture(overrides = {}) {
         api: { libraryServers: call('servers'), libraryBrowse: call('browse'),
             libraryPlayChecked: call('play'), deviceNowPlaying: call('nowPlaying') },
         getDevice: () => device,
+        getRelay: () => relay,
         verifyTransport: call('zone'),
         acceptReadback: (...args) => calls.push(['accept', ...args]),
         onChange() {},
+        onNavigate,
     });
-    const set = next => { device = next; library.sync(device); };
+    const set = (next, navigation) => { device = next; library.sync(device, navigation); };
     const start = async () => { set(device); await tick(); };
-    return { library, state: library.state, start, set, calls, endpoints, reply,
+    const setRelay = next => { relay = next?.target; library.sync(device); };
+    return { library, setRelay, state: library.state, start, set, calls, endpoints, reply,
         play: (item = track, busy = () => false) => library.play(item, busy) };
 }
 
@@ -93,7 +97,7 @@ test('T03 multiple servers require selection, and unavailable servers cannot ope
     assert.equal(f.state().server, disk);
 });
 
-test('T04 refresh is read-only and removes a disappeared server from the view', async () => {
+test('T18 refresh is read-only and removes a disappeared server from the view', async () => {
     const f = fixture();
     await f.start();
     f.endpoints.servers = () => ok([other]);
@@ -122,7 +126,50 @@ test('T05–T07 nested browse uses opaque IDs, supports back, root, and server c
     assert.ok(f.calls.every(([name]) => name === 'servers' || name === 'browse'));
 });
 
-test('T08–T10 paging uses unfiltered offsets, handles errors and stops on empty pages', async () => {
+test('T05–T07 Back and Forward restore device, server, opaque folder and saved scroll without writes', async () => {
+    const states = [null];
+    let index = 0;
+    const history = {
+        get state() { return states[index]; },
+        replaceState(state) { states[index] = structuredClone(state); },
+        pushState(state) { states.splice(++index, Infinity, structuredClone(state)); },
+    };
+    const route = createLibraryHistory(history, 'test');
+    const hash = sourcePath('one', 'library');
+    const f = fixture({}, route.write);
+    route.enter(hash, 'one');
+    await f.start();
+    assert.equal(index, 0, 'auto-open replaces the initial entry');
+    route.recordScroll(380);
+    await f.library.openFolder(folder);
+    const child = states[1].atLibrary;
+    assert.equal(child.deviceId, 'one');
+    assert.equal(child.navigation.udn, disk.udn);
+    assert.deepEqual(child.navigation.stack.map(frame => frame.location), ['', folder.location]);
+    assert.equal(route.enter(hash, 'one'), null, 'a duplicate route event is ignored');
+
+    index--;
+    const back = route.enter(hash, 'one');
+    assert.equal(back.scroll, 380);
+    await f.library.restore(back.entry.navigation);
+    assert.equal(f.calls.at(-1)[2].location, '');
+    index++;
+    const forward = route.enter(hash, 'one');
+    await f.library.restore(forward.entry.navigation);
+    assert.equal(f.calls.at(-1)[2].location, folder.location);
+    assert.equal(states.length, 2, 'traversal does not create entries');
+    assert.ok(f.calls.every(([name]) => name === 'servers' || name === 'browse'));
+
+    f.set(speaker('two'));
+    await tick();
+    f.set(speaker(), forward.entry.navigation);
+    await tick();
+    assert.deepEqual(f.calls.at(-1), ['browse', 'one%3A123', {
+        account: 'disk/0', location: folder.location, type: 'dir',
+    }]);
+});
+
+test('T08 paging uses unfiltered offsets, handles errors and stops on empty pages', async () => {
     const f = fixture({ browse: () => page([folder, track], 8) });
     await f.start();
     f.library.setFilter('folder');
@@ -142,8 +189,8 @@ test('T08–T10 paging uses unfiltered offsets, handles errors and stops on empt
     assert.equal(f.state().total, 3);
 });
 
-test('T11 filter matches available metadata and clears on folder navigation', async () => {
-    const media = { ...track, artist: 'Example Artist', album: 'Example Album' };
+test('T10 filter matches available metadata and clears on folder navigation', async () => {
+    const media = { ...track, name: 'Example Album Track' };
     const f = fixture({ browse: () => page([folder, media]) });
     await f.start();
     f.library.setFilter('  aLBUM ');
@@ -153,7 +200,7 @@ test('T11 filter matches available metadata and clears on folder navigation', as
     assert.equal(f.state().filter, '');
 });
 
-test('T12 empty server and folder states are distinct from transient failures', async () => {
+test('T04/T18 empty server and folder states are distinct from transient failures', async () => {
     const f = fixture({ servers: () => ok([]) });
     await f.start();
     assert.deepEqual(f.state().servers, []);
@@ -173,7 +220,7 @@ test('T12 empty server and folder states are distinct from transient failures', 
     assert.match(f.state().error, /Could not load media servers/);
 });
 
-test('T13 stale server replies are ignored across device switches and offline state', async () => {
+test('T16 stale server replies are ignored across device switches and offline state', async () => {
     const first = deferred();
     const f = fixture({ servers: id => id.startsWith('one') ? first.promise : ok([other]) });
     await f.start();
@@ -189,7 +236,7 @@ test('T13 stale server replies are ignored across device switches and offline st
     assert.equal(f.calls.length, before);
 });
 
-test('T14 old pages cannot append after navigation; reconnect starts a new session', async () => {
+test('T17 old pages cannot append after navigation; reconnect starts a new session', async () => {
     const oldPage = deferred();
     const f = fixture({ browse: (_, request) => request.start ? oldPage.promise : page([folder, track], 3) });
     await f.start();
@@ -204,7 +251,7 @@ test('T14 old pages cannot append after navigation; reconnect starts a new sessi
     assert.equal(f.state().stack.length, 1);
 });
 
-test('T15–T16 explicit media play sends one guarded request and confirms newer readback', async () => {
+test('T11 explicit media play sends one guarded request and confirms newer readback', async () => {
     const zone = deferred();
     const f = fixture({ zone: () => zone.promise });
     await f.start();
@@ -222,7 +269,7 @@ test('T15–T16 explicit media play sends one guarded request and confirms newer
     assert.equal(f.library.busy(), false);
 });
 
-test('T17 folders, missing IDs, mismatched accounts, busy transport and foreign items cannot play', async () => {
+test('T11 folders, missing IDs, mismatched accounts, busy transport and foreign items cannot play', async () => {
     const missing = { ...track, location: '' };
     const wrongAccount = { ...track, sourceAccount: 'other/0' };
     const f = fixture({ browse: () => page([folder, track, missing, wrongAccount]) });
@@ -232,7 +279,7 @@ test('T17 folders, missing IDs, mismatched accounts, busy transport and foreign 
     assert.deepEqual(f.calls.map(([name]) => name), ['servers', 'browse']);
 });
 
-test('T18 leader, member, unknown topology and missing verification are blocked', async () => {
+test('T13 leader, member, unknown topology and missing verification are blocked', async () => {
     const f = fixture();
     await f.start();
     for (const transport of [undefined, { group: true, cardId: 'one' }, { group: true, cardId: 'two' }]) {
@@ -248,7 +295,7 @@ test('T18 leader, member, unknown topology and missing verification are blocked'
     assert.equal(f.calls.length, 2);
 });
 
-test('T19 zone refusal, navigation, or target change during preflight blocks dispatch', async () => {
+test('T13 zone refusal, navigation, or target change during preflight blocks dispatch', async () => {
     for (const change of ['refuse', 'folder', 'leave', 'epoch']) {
         const zone = deferred();
         const f = fixture({ zone: () => zone.promise });
@@ -263,6 +310,122 @@ test('T19 zone refusal, navigation, or target change during preflight blocks dis
     }
 });
 
+test('T19 offline relay verifies registration and only browses matching servers', async () => {
+    const f = fixture();
+    await f.start();
+    await f.library.openFolder(folder);
+    const relayFolder = { ...folder, location: 'relay/child' };
+    f.endpoints.servers = () => ok([other, disk]);
+    f.endpoints.browse = id => id.startsWith('two') ? page([track, relayFolder], 3) : page([folder]);
+    f.setRelay(speaker('two'));
+    f.set({ id: 'one', reach: 'Offline' });
+    await tick();
+    assert.equal(f.state().cardId, 'one');
+    assert.equal(f.state().relay, true);
+    assert.deepEqual(f.state().servers, [disk]);
+    assert.deepEqual(f.calls.at(-1), ['browse', 'two%3A123', {
+        account: 'disk/0', location: folder.location, type: 'dir',
+    }]);
+    await f.play();
+    await f.library.loadMore();
+    assert.equal(f.calls.at(-1)[2].start, 3);
+    await f.library.openFolder(relayFolder);
+    assert.equal(f.calls.at(-1)[2].location, relayFolder.location);
+    await f.library.navTo(0);
+    assert.equal(f.calls.at(-1)[2].location, '');
+    assert.ok(f.calls.every(([name]) => name === 'servers' || name === 'browse'));
+    f.set(speaker('one', 2));
+    await tick();
+    assert.equal(f.calls.at(-1)[1], 'one%3A123');
+    assert.deepEqual(f.state().entries, [folder]);
+});
+
+test('T19 unverifiable relay retains loaded items read-only and allows backing out', async () => {
+    for (const servers of [[other], [{ ...disk, ready: false }], [{ ...disk, registered: false }]]) {
+        const f = fixture();
+        await f.start();
+        await f.library.openFolder(folder);
+        f.endpoints.servers = () => ok(servers);
+        f.setRelay(speaker('two'));
+        f.set({ id: 'one', reach: 'Offline' });
+        await tick();
+        assert.match(f.state().error, /Offline browsing is unavailable/);
+        assert.equal(f.state().cached, true);
+        assert.deepEqual(f.state().entries, [folder, track]);
+        const before = f.calls.length;
+        await f.library.openFolder(folder);
+        await f.play();
+        await f.library.navTo(0);
+        assert.equal(f.state().stack.length, 1);
+        assert.deepEqual(f.state().entries, []);
+        f.library.showServers();
+        assert.equal(f.state().server, null);
+        assert.equal(f.calls.length, before);
+    }
+});
+
+test('T19 cold offline or same physical speaker cannot relay', async () => {
+    const f = fixture();
+    f.set({ id: 'one', reach: 'Offline' });
+    f.setRelay(speaker('two'));
+    assert.match(f.state().error, /Offline browsing is unavailable/);
+    assert.deepEqual(f.calls, []);
+    f.set(speaker());
+    await tick();
+    f.setRelay({ ...speaker('two'), target: { ...speaker('two').target, hardwareId: 'ONE' } });
+    f.set({ id: 'one', reach: 'Offline' });
+    assert.equal(f.state().cached, true);
+    assert.equal(f.calls.length, 2);
+});
+
+test('T19 stale relay listing and folder replies cannot cross connection epochs', async () => {
+    const f = fixture();
+    await f.start();
+    const listing = deferred();
+    const browse = deferred();
+    f.endpoints.servers = () => listing.promise;
+    f.endpoints.browse = id => id.startsWith('two') ? browse.promise : page([track]);
+    f.setRelay(speaker('two'));
+    f.set({ id: 'one', reach: 'Offline' });
+    f.endpoints.servers = () => ok([disk]);
+    f.setRelay(speaker('two', 2));
+    await tick();
+    listing.resolve(ok([other]));
+    await tick();
+    assert.equal(f.state().server, disk);
+    assert.equal(f.state().loading, true);
+    f.set(speaker('one', 2));
+    await tick();
+    browse.resolve(page([{ name: 'Stale' }]));
+    await tick();
+    assert.deepEqual(f.state().entries, [track]);
+});
+
+test('T09 missing optional metadata does not hide a titled item', async () => {
+    const bare = { name: 'Title only', location: 'native', playable: true };
+    const f = fixture({ browse: () => page([bare]) });
+    await f.start();
+    assert.deepEqual(filterLibraryEntries(f.state().entries, 'media'), [bare]);
+    assert.deepEqual(filterLibraryEntries(f.state().entries, 'title'), [bare]);
+});
+
+test('T12 album folder browses and only a playable playlist item uses its firmware type', async () => {
+    const album = { ...folder, name: 'Album' };
+    const playlist = { ...track, name: 'Playlist', type: 'playlist' };
+    const unavailablePlaylist = { ...playlist, playable: false };
+    const f = fixture({ browse: () => page([album, playlist, unavailablePlaylist]) });
+    await f.start();
+    await f.play(album);
+    await f.play(unavailablePlaylist);
+    assert.equal(f.calls.length, 2);
+    await f.library.openFolder(album);
+    assert.equal(f.calls.at(-1)[2].location, album.location);
+    await f.play(playlist);
+    assert.deepEqual(f.calls.find(([name]) => name === 'play')[2], {
+        account: 'disk/0', location: playlist.location, type: 'playlist', name: 'Playlist',
+    });
+});
+
 test('T20 definitive refusal skips readback; ambiguous failure gets one readback without replay', async () => {
     for (const definitive of [true, false]) {
         const f = fixture({ play: () => { throw Object.assign(new Error('request failed'), { definitive }); } });
@@ -274,7 +437,7 @@ test('T20 definitive refusal skips readback; ambiguous failure gets one readback
     }
 });
 
-test('T21 stale revision, wrong epoch, hardware, account, location and missing readback are unverified', async () => {
+test('T14/T20 stale revision, wrong epoch, hardware, account, location and missing readback are unverified', async () => {
     const f = fixture();
     await f.start();
     const baseline = f.reply();
@@ -292,7 +455,7 @@ test('T21 stale revision, wrong epoch, hardware, account, location and missing r
     assert.ok(!f.calls.some(([name]) => name === 'accept'));
 });
 
-test('T22 leave during readback: no stale merge, no retry and no overlapping selection', async () => {
+test('T16/T20 leave during readback: no stale merge, no retry and no overlapping selection', async () => {
     const readback = deferred();
     const f = fixture({ nowPlaying: () => readback.promise });
     await f.start();
@@ -309,14 +472,30 @@ test('T22 leave during readback: no stale merge, no retry and no overlapping sel
     assert.equal(f.state().message, undefined);
 });
 
-test('T23 prototype integrates the existing controls and default player retains its Library entry', () => {
+test('T17/T20 folder traversal during readback discards the old playback result', async () => {
+    const readback = deferred();
+    const f = fixture({ nowPlaying: () => readback.promise });
+    await f.start();
+    const pending = f.play();
+    await tick();
+    assert.equal(f.calls.at(-1)[0], 'nowPlaying');
+    await f.library.openFolder(folder);
+    readback.resolve(f.reply());
+    await pending;
+    assert.equal(f.state().stack.at(-1).location, folder.location);
+    assert.equal(f.state().message, undefined);
+    assert.ok(!f.calls.some(([name]) => name === 'accept'));
+});
+
+test('T15/T22/T23 prototype integrates the existing controls and default player retains its Library entry', () => {
     const source = file => readFileSync(new URL('../static/js/' + file, import.meta.url), 'utf8');
     assert.match(source('prototypeApp.js'), /at-library-controls[\s\S]*?<\$\{Controls\}[\s\S]*?<\$\{DeviceLibrary\}/);
+    assert.match(source('prototypeApp.js'), /addEventListener\('popstate', onRouteChange\)/);
     assert.match(source('app.js'), /<\$\{Library\}/);
     assert.doesNotMatch(source('prototypeLibrary.js'), /library(?:Add|Remove|Refresh|Discover)|WebSocket|setInterval/);
 });
 
-test('T23 shared Library templates render actionable server, folder and media rows', async () => {
+test('T03/T05/T11/T13 shared Library templates render actionable server, folder and media rows', async () => {
     const { registerHooks } = await import('node:module');
     const hooks = registerHooks({
         resolve(specifier, context, next) {

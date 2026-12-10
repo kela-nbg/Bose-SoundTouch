@@ -7,7 +7,9 @@ import { SourceIcon } from './sourceIcons.js';
 import { mergeDevicesSnapshot, mergeStatusUpdate } from './app.js';
 import { artworkURL, devices as cards, readPrototypeConfig, sources, startPrototypeLiveState } from './prototypeData.js';
 import { sourceLabel } from './sourceLabels.js';
-import { devicePath, libraryDeviceId, resolveRoute, sourcePath } from './prototypeNavigation.mjs';
+import {
+    createLibraryHistory, devicePath, libraryDeviceId, libraryHistoryEntry, resolveRoute, sourcePath,
+} from './prototypeNavigation.mjs';
 
 import {
     confirmedVolume, createPrototypeVolume, muteAction, transportActions, usePrototypeTransport,
@@ -286,9 +288,10 @@ function Prototype() {
                 <p class="at-context">${route.device.name} · <${Reachability} device=${route.device} /></p>
                 <h1>${route.source.name}</h1>
                 ${route.source.id === 'library' ? html`
-                    <section class="at-panel at-library-controls" aria-label="Speaker controls">
+                    <details class="at-panel at-library-controls">
+                        <summary>Speaker controls</summary>
                         <${Controls} device=${route.device} transports=${transports} />
-                    </section>
+                    </details>
                     <section class="at-panel">
                         <${DeviceLibrary} library=${library} device=${route.device}
                             playbackReason=${libraryPlaybackReason(route.device)} transportBusy=${transportBusy} />
@@ -301,6 +304,12 @@ function Prototype() {
 
 function showRoute() {
     render(html`<${Prototype} />`, root);
+    const state = library.state();
+    if (restoreScroll && state && !state.loading && !state.refreshing) {
+        const y = restoreScroll;
+        restoreScroll = 0;
+        window.scrollTo(0, y);
+    }
 }
 
 document.body.classList.add('at-prototype');
@@ -309,13 +318,40 @@ function detailId() {
     return route.level === 1 ? route.device.id : null;
 }
 
-function onRouteChange() {
-    Object.values(volumes).forEach(volume => volume.cancel());
-    stopLiveState?.refreshDetail();
-    document.getElementById('at-page').focus();
-    window.scrollTo(0, 0);
+const libraryHistory = createLibraryHistory(history, Date.now().toString(36));
+let restoreScroll = 0;
+
+function recordScroll() {
+    if (!restoreScroll) libraryHistory.recordScroll(window.scrollY);
 }
 
+function onLibraryNavigate(deviceId, navigation, replace) {
+    recordScroll();
+    libraryHistory.write(deviceId, navigation, replace);
+    if (!replace) {
+        restoreScroll = 0;
+        window.scrollTo(0, 0);
+    }
+}
+
+function onRouteChange(force = false) {
+    const device = currentLibraryDevice();
+    const route = libraryHistory.enter(location.hash, device?.id, force === true);
+    if (!route) return;
+    const { entry, sameHash, scroll } = route;
+    restoreScroll = scroll;
+    if (device && entry) library.restore(entry.navigation);
+    library.sync(device, entry?.navigation);
+    if (!sameHash && force !== true) {
+        Object.values(volumes).forEach(volume => volume.cancel());
+        stopLiveState?.refreshDetail();
+    }
+    showRoute();
+    document.getElementById('at-page').focus({ preventScroll: true });
+    if (!scroll) window.scrollTo(0, 0);
+}
+
+let previousScrollRestoration;
 let stopLiveState;
 function start() {
     if (stopLiveState) return;
@@ -324,9 +360,12 @@ function start() {
         onChange: showRoute,
         onReadback: acceptReadback,
     })]));
-    library ??= createPrototypeLibrary({
+    library = createPrototypeLibrary({
         api, getDevice: currentLibraryDevice, verifyTransport, acceptReadback,
+        getRelay: cardId => devices.find(device =>
+            device.id !== cardId && device.reach === 'Online' && device.target)?.target,
         onChange: () => { if (stopLiveState) showRoute(); },
+        onNavigate: onLibraryNavigate,
     });
     stopLiveState = startPrototypeLiveState({
         config: readPrototypeConfig(window),
@@ -341,20 +380,30 @@ function start() {
             grouping = next.grouping;
             detail = next.detail;
             inventoryMessage = next.message;
-            library.sync(currentLibraryDevice());
+            const device = currentLibraryDevice();
+            library.sync(device, libraryHistoryEntry(history.state, device?.id)?.navigation);
             showRoute();
         },
     });
+    previousScrollRestoration = history.scrollRestoration;
+    history.scrollRestoration = 'manual';
     window.addEventListener('hashchange', onRouteChange);
+    window.addEventListener('popstate', onRouteChange);
+    window.addEventListener('scroll', recordScroll, { passive: true });
+    onRouteChange(true);
 }
 
 window.addEventListener('pagehide', () => {
+    recordScroll();
     stopLiveState?.();
     stopLiveState = undefined;
     library.sync(null);
     Object.values(volumes || {}).forEach(volume => volume.dispose());
     render(null, root);
     window.removeEventListener('hashchange', onRouteChange);
+    window.removeEventListener('popstate', onRouteChange);
+    window.removeEventListener('scroll', recordScroll);
+    history.scrollRestoration = previousScrollRestoration;
 });
 window.addEventListener('pageshow', start);
 start();

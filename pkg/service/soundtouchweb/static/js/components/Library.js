@@ -18,11 +18,8 @@ function EntryLabel({ name, description, tag = 'div' }) {
 
 export function DeviceLibrary({ library, device, playbackReason, transportBusy }) {
     const state = library.state();
-    if (!device.target || !state?.identity) {
-        return html`<p class="at-muted">${device.reach === 'Offline'
-            ? 'Speaker offline.' : 'Waiting for an online, identified speaker.'}</p>`;
-    }
-    const { server, servers, stack, loading, refreshing, error, entries, total, filter, message } = state;
+    if (state?.cardId !== device.id) return null;
+    const { server, servers, stack, loading, refreshing, error, entries, total, filter, message, relay, cached, readIdentity } = state;
     const visible = filterLibraryEntries(entries, filter);
     const busy = loading || refreshing;
     return html`<div class="tunein-browser at-library" aria-label="Music library">
@@ -35,13 +32,17 @@ export function DeviceLibrary({ library, device, playbackReason, transportBusy }
                         onClick=${() => library.navTo(stack.length - 2)}>Back</button>
                     <button type="button" class="btn-secondary" disabled=${refreshing}
                         onClick=${() => library.navTo(0)}>Root</button>`}`}
-            <button type="button" class="btn-secondary" disabled=${refreshing}
+            <button type="button" class="btn-secondary" disabled=${refreshing || !readIdentity}
                 onClick=${library.refresh}>${refreshing ? 'Refreshing…' : 'Refresh servers'}</button>
         </nav>
+        ${!state.identity && html`<p class="at-muted">${device.reach === 'Offline'
+            ? 'Speaker offline.' : 'Waiting for an online, identified speaker.'}
+            ${relay && servers.length > 0 && ' Browsing through the other speaker. Playback is disabled.'}
+            ${cached && ' Showing previously loaded items.'}</p>`}
         ${message && html`<p role="status">${message}</p>`}
         ${busy && html`<p role="status">${refreshing ? 'Loading media servers…' : 'Loading library items…'}</p>`}
         ${error && html`<p role="alert">${error}</p>`}
-        ${!server && !busy && !error && (servers.length ? html`
+        ${!server && !busy && (readIdentity || error) && (servers.length ? html`
             <ul class="tunein-list">
                 ${servers.map(srv => html`<li key=${srv.udn} class="tunein-item">
                     <button type="button" class="at-library-entry" disabled=${!srv.ready}
@@ -50,7 +51,7 @@ export function DeviceLibrary({ library, device, playbackReason, transportBusy }
                             description=${srv.ready ? '' : 'Unavailable'} />
                     </button>
                 </li>`)}
-            </ul>` : html`<p>No media servers registered on this speaker.</p>`)}
+            </ul>` : !error && html`<p>${relay ? 'No matching ready media servers.' : 'No media servers registered on this speaker.'}</p>`)}
         ${server && html`
             <nav class="at-library-nav" aria-label="Current folder">
                 ${stack.map((frame, i) => i === stack.length - 1
@@ -58,7 +59,7 @@ export function DeviceLibrary({ library, device, playbackReason, transportBusy }
                     : html`<button key=${i} type="button" class="btn-secondary" disabled=${refreshing}
                         onClick=${() => library.navTo(i)}>${frame.label}</button>`)}
             </nav>
-            ${error && !entries.length && html`<button type="button" class="btn-secondary"
+            ${error && server.ready && (!entries.length || cached) && html`<button type="button" class="btn-secondary"
                 onClick=${() => library.navTo(stack.length - 1)}>Reload folder</button>`}
             ${entries.length > 0 && html`<label class="at-library-filter">
                 Filter loaded items in this folder
@@ -71,7 +72,7 @@ export function DeviceLibrary({ library, device, playbackReason, transportBusy }
             <ul class="tunein-list">
                 ${visible.map((entry, index) => html`<li key=${index} class="tunein-item">
                     ${entry.isDir ? html`<button type="button" class="at-library-entry"
-                        disabled=${refreshing || !(typeof entry.location === 'string' && entry.location.trim())}
+                        disabled=${refreshing || cached || !server.ready || !(typeof entry.location === 'string' && entry.location.trim())}
                         onClick=${() => library.openFolder(entry)}>
                         <${EntryLabel} tag="span" name=${entry.name} description=${libraryMetadata(entry)} />
                         <span aria-hidden="true">›</span>
@@ -80,7 +81,7 @@ export function DeviceLibrary({ library, device, playbackReason, transportBusy }
                         ${entry.playable && typeof entry.location === 'string' && entry.location.trim() && html`
                             <button type="button" class="tunein-play-btn"
                                 aria-label=${'Play ' + entry.name + ' on ' + device.name}
-                                disabled=${busy || library.busy() || transportBusy() || Boolean(playbackReason) ||
+                                disabled=${busy || !state.identity || library.busy() || transportBusy() || Boolean(playbackReason) ||
                                     Boolean(entry.sourceAccount && entry.sourceAccount !== server.udn + '/0')}
                                 onClick=${() => library.play(entry, transportBusy)}>▶</button>`}
                     `}

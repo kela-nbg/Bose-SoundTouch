@@ -304,10 +304,17 @@ links retain the selected device. The browser auto-opens a sole ready server
 on the first successful server listing for that route and connection. Use
 **Servers** to choose a different server, **Back** for the parent, **Root**
 for the server root, or a breadcrumb to jump to an ancestor. This folder
-history stays in the library view. The page's back link returns to the
-device. The AT-03 controls stay mounted as the user browses. They use the
-same verified transport routes and individual volume behavior as device
-detail.
+history also works with browser Back and Forward. Each entry keeps the
+device, server UDN and opaque folder path in browser history state. Returning
+to an entry re-reads the folder and restores its vertical scroll position
+when the reloaded content is tall enough. The history does not restore
+loaded pages beyond the first, the folder filter or scroll after a full
+reload. The page's back link returns to the device.
+
+The sticky **Speaker controls** summary stays reachable while browsing.
+Expand it to use the existing AT-03 transport and individual volume
+controls. The expanded panel scrolls within a capped height on short and
+mobile viewports.
 
 | Operation | Existing API and payload |
 | --- | --- |
@@ -316,7 +323,10 @@ detail.
 | Play an item | An explicit media-row Play button invokes `libraryPlayChecked`, a `POST /api/control/devices/{id}/library/play` with `account`, `location`, `type`, and `name`. |
 | Verify playback | The AT-03 guard re-reads `GET /api/control/devices/{id}/zone` before dispatch. One `GET /api/control/devices/{id}/now-playing` supplies readback, which must show the same hardware ID and connection epoch, a newer now-playing revision, and the matching playing `STORED_MUSIC` account and location. |
 
-The browser uses the speaker's opaque location tokens as returned. Browse
+The browse handler calls the selected speaker's `Navigate` or
+`NavigateContainer` for `STORED_MUSIC`. There is no independent
+server-content endpoint. The browser uses the speaker's opaque location
+tokens as returned. Browse
 provides the display name, item type, folder/playable flags and account.
 The current response has no separate artist, album, duration or artwork
 fields. The API has no library search operation, so the filter applies to
@@ -327,6 +337,19 @@ states. **Refresh servers** repeats the GET and reloads the open folder if
 its server is still ready. A failed folder read can be retried in place.
 Registration, removal and the legacy speaker source-refresh POST remain
 outside the prototype library.
+
+When the displayed speaker is confirmed offline, the library can read
+through the other verified online prototype speaker. It matches the exact
+UDN against the displayed speaker's last successful registered, ready server
+list in this page session and checks that the other speaker reports that UDN
+as registered and ready. The displayed speaker and history stay in place.
+On a cold offline opening without that evidence, or when the other speaker
+cannot serve the folder, the library shows an error and preserves the current
+folder's previously loaded items where available. Parent, root, server list
+and browser Back remain available where the history provides them. Folder
+tokens may be speaker-specific. If the relay refuses a token, the user can
+return to root and browse using tokens returned by the relay. Playback
+requires a direct session and items loaded through the displayed speaker.
 
 Folders open for browsing. Playback requires a playable media item with a
 location and a verified standalone target. Both zone leaders and members,
@@ -342,7 +365,8 @@ schedule polling.
 
 ### Verification and rollback
 
-Local simulation passed in three blocks, with 143 tests total.
+AT-06 remains open. All 151 local tests passed in three blocks (27 Library,
+69 prototype regression and 55 shared player/API regression).
 
 ```sh
 node --test --test-isolation=none pkg/service/soundtouchweb/frontend_test/prototypeLibrary.test.mjs
@@ -350,22 +374,50 @@ node --test --test-isolation=none pkg/service/soundtouchweb/frontend_test/protot
 node --test --test-isolation=none pkg/service/soundtouchweb/frontend_test/{api,presets,presetMove,sourceAvailability,nowPlaying,stationBrowsers,contentLocation}.test.mjs
 ```
 
-| Cases | Simulated evidence |
+| Case | Local evidence |
 | --- | --- |
-| T01–T04 | Device context, sole-server auto-open, explicit selection and read-only refresh |
-| T05–T11 | Nested opaque locations, back/root/server selection, paging and local metadata filter |
-| T12–T14 | Empty/error/offline states, transient browse failure recovery and stale response disposal |
-| T15–T19 | Explicit guarded playback, confirmed readback, duplicate suppression, grouped/unknown targets and preflight races |
-| T20–T23 | Definitive and ambiguous failures, readback mismatch, late completion and shared Library and AT-03 integration |
+| T01 | Simulated opening on either device uses its own physical API ID and issues only server and browse reads. |
+| T02 | One ready server opens once at root and replaces the initial history entry. |
+| T03 | Multiple servers require selection. Unavailable servers cannot open. |
+| T04 | An empty server list and an empty folder are distinguishable from read failures. |
+| T05 | Nested folders use their returned opaque location and type. |
+| T06 | In-view parent and root actions send the parent token and empty root location respectively. |
+| T07 | Simulated browser Back and Forward restore device, server, folder and saved offset. Source inspection confirms event wiring. |
+| T08 | Pagination advances by the unfiltered entry count, retains items on a page error and stops on an empty page. |
+| T09 | A titled item with missing optional metadata remains visible with a generic media label. |
+| T10 | The current API has no library search. Local filtering matches names and available type labels in loaded pages and clears on folder change. |
+| T11 | Explicit title playback sends a single guarded request and requires matching newer readback. Invalid items and mismatched accounts cannot dispatch. |
+| T12 | A fixture browses an album folder and forwards a playable playlist item's supplied type. Folder playback and non-playable playlist items are blocked. |
+| T13 | Leader, member, unknown topology and failed preflight block library playback. |
+| T14 | Readback with a different epoch, hardware ID, revision, account or location cannot confirm the request. The prototype uses the existing live state for external playback updates. External playback was not exercised on hardware. |
+| T15 | Source inspection shows the shared AT-03 controls mounted beside persistent library navigation. AT-03 tests exercise volume behavior with fixtures. |
+| T16 | A pending read or readback cannot update another device. Direct browsing resumes through the selected speaker on reconnection. |
+| T17 | An old page cannot append to a new folder. Folder traversal during playback readback discards the old result. |
+| T18 | Refresh is read-only. Missing servers are removed from the list. A simulated HTTP 500 in folder browse recovers on retry. |
+| T19 | Fixtures cover shared registered/ready UDNs, read-only relay, cold offline state, mismatched and unready servers, cached items, Back and stale relay replies. |
+| T20 | Definitive failure skips readback. Ambiguous failure gets one readback without replay and remains unverified without a match. |
+| T21 | Source inspection covers sticky controls and the height cap. Mobile layout, touch and keyboard use were not exercised in a browser. |
+| T22 | Local navigation, live state, controls, zone and content suites cover AT-01–05 behavior. |
+| T23 | Source inspection confirms the default player retains its Library entry. Shared player and API regression suites ran locally. |
 
 The supplied device observations report that DiskStation was already
 registered and its root browsed successfully on both SoundTouch devices.
 One transient HTTP 500 recovered. FRITZ and AFTS were observed through
-discovery only, with no configuration changes. This worktree verification
-used local fixtures. It did not repeat the hardware observations or send
-real playback, transport, volume, registration or grouping commands.
-Firmware-specific playback readback and browser layout on hardware remain
-untested.
+discovery only, with no configuration changes.
+
+The backend maps firmware items with `type == "dir"` to folders. Its
+browse fixture represents Albums as a directory. The play handler sends
+the supplied type and location to the speaker's `Select` endpoint.
+Firmware support for playing a whole album or playlist is unverified.
+The UI exposes Play only for entries the firmware supplies as playable
+non-directories with a location. It does not construct an album queue or
+treat the playlist fixture as firmware evidence.
+
+Local tests use simulated responses and template inspection. Native browser
+history dispatch, actual scroll restoration, mobile behavior, relay token
+compatibility and external playback updates remain unverified on real
+devices. The runner did not send real playback, transport, volume,
+registration, removal or grouping commands.
 
 Revert the AT-06 commit to roll back the prototype Library route. There is
 no stored frontend state or migration to reverse. Removing
