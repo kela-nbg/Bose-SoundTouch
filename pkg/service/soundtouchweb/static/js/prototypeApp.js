@@ -3,7 +3,7 @@ import htm from 'htm';
 import { api } from './api.js';
 import { PrototypeRadioBrowser } from './components/TuneInBrowser.js';
 import { verifyPresetIsolation } from './prototypeContent.js';
-import { createPrototypeRadio, radioActionReason, radioContent, radioFavorites, radioProviders } from './prototypeRadio.js';
+import { createPrototypeRadio, radioActionReason, radioContent, radioProviders } from './prototypeRadio.js';
 import { DeviceLibrary } from './components/Library.js';
 import { createPrototypeLibrary, libraryPlaybackReason } from './prototypeLibrary.js';
 import { SourceIcon } from './sourceIcons.js';
@@ -291,7 +291,6 @@ function SourceControls({ device, transports }) {
 
 function RadioPage({ device, transports, transportBusy }) {
     const radioView = radio.state();
-    const { provider } = radioContext();
     const { assignment } = radioView;
     const presets = detail?.cardId === device.id ? detail.presets : null;
     const radioBusy = () => transportBusy() || library.busy();
@@ -304,10 +303,6 @@ function RadioPage({ device, transports, transportBusy }) {
                 <a href=${sourcePath(device.id, id === 'tunein' ? 'radio' : 'radio-browser')}
                     aria-current=${provider === radioView.provider ? 'page' : undefined}>${provider.name}</a>`)}
         </nav>
-        <section class="at-panel" aria-label="Favorites">
-            <h2>Favorites</h2>
-            <p class="at-muted">${radioFavorites[provider]}</p>
-        </section>
         ${assignment && presets && html`
             <div id="at-radio-assignment" tabindex="-1" aria-label="Assign physical preset">
                 <${PhysicalPresets}

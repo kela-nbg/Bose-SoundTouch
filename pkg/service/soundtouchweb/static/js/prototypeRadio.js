@@ -1,10 +1,5 @@
 import { saveRadioPreset } from './prototypeContent.js';
 
-export const radioFavorites = Object.freeze({
-    tunein: 'TuneIn favorites are unavailable. The service cannot read the saved list or confirm favorite status.',
-    radiobrowser: 'Radio Browser favorites are unavailable through the provider API.',
-});
-
 export const radioProviders = {
     tunein: { name: 'TuneIn', source: 'TUNEIN', search: 'tuneInSearch', play: 'tuneInPlayChecked' },
     radiobrowser: { name: 'Radio Browser', source: 'RADIO_BROWSER', search: 'radioBrowserSearch', play: 'radioBrowserPlayChecked' },

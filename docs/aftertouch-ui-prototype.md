@@ -422,7 +422,7 @@ Revert the AT-06 commit to roll back the prototype Library route. There is
 no stored frontend state or migration to reverse. Removing
 `ui=prototype` from the URL opens the default player.
 
-## AT-07 web radio, favorites and physical preset assignment
+## AT-07 web radio and physical preset assignment
 
 Open **Browse web radio** from either prototype device. The device remains
 the target across both provider tabs. TuneIn supports explicit category
@@ -439,15 +439,6 @@ physical speaker and matching source, location and playing state. The prototype
 reports a rejection or an unverified outcome if it cannot establish playback.
 Zone playback is disabled because preserving the zone for provider selects has
 not been established.
-
-### Favorites
-
-Block B inspected the TuneIn BMX POST and DELETE `/v1/favorite/{stationID}`
-routes and the datastore's `tunein/favorites` markers. Station IDs key these
-markers at service scope. The service has no corresponding list or status
-read, and Radio Browser exposes no favorites API through this integration.
-The prototype therefore displays the limitation for each provider. It does
-not change markers or maintain a parallel favorites list.
 
 ### Physical presets
 
@@ -484,10 +475,10 @@ Marge reassignment. No management setting is changed.
 | T04 Categories | Mocked TuneIn browse, category navigation and cursor paging pass. Poe verified TuneIn navigation live. Live paging pending. |
 | T05 Confirmed play | Both provider commands require target verification and matching newer readback in mocks. Live playback pending separate approval. |
 | T06 Unavailable station | Missing playback link is blocked and unmatched readback stays unverified locally. Live unavailable stream pending separate approval. |
-| T07 Add favorite | Blocked because persisted favorite status cannot be read. |
-| T08 Remove favorite | Blocked because persisted favorite status cannot be read. |
-| T09 Persistence after reload | Blocked because saved favorite state cannot be reloaded. |
-| T10 Favorites list | Blocked because no supported list API exists. |
+| T07 Add favorite | Out of scope per Jan. |
+| T08 Remove favorite | Out of scope per Jan. |
+| T09 Persistence after reload | Out of scope per Jan. |
+| T10 Favorites list | Out of scope per Jan. |
 | T11 Free slot | Mocked store into an empty slot confirms the physical bank. Live write pending separate approval on an isolated registration. |
 | T12 Confirm overwrite | Local tests require explicit confirmation for occupied slots. Live write pending separate approval. |
 | T13 Cancel overwrite | Local cancel dispatches no store. Browser interaction pending. |

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { presetSlots, verifyPresetIsolation } from '../static/js/prototypeContent.js';
-import { createPrototypeRadio, radioFavorites, radioProviders } from '../static/js/prototypeRadio.js';
+import { createPrototypeRadio, radioProviders } from '../static/js/prototypeRadio.js';
 
 const station = { name: 'Station', _links: { bmx_playback: { href: '/v1/playback/station/s1', type: 'stationurl' } } };
 const category = { name: 'Local', _links: { bmx_navigate: { href: '/v1/navigate/sub/1/YQ' } } };
@@ -127,14 +127,6 @@ test('T06 T20: playback with wrong readback is unverified and provider failures 
     await radio.search('news');
     assert.match(radio.state().error, /could not load/);
     assert.deepEqual(radio.state().sections, []);
-});
-
-test('T07–T10: unavailable favorites disclose the provider limitation and expose no mutations', () => {
-    const { radio, calls } = fixture();
-    assert.match(radioFavorites.tunein, /cannot read the saved list or confirm favorite status/);
-    assert.match(radioFavorites.radiobrowser, /unavailable/);
-    assert.deepEqual(Object.keys(radio).filter(key => /favorite/i.test(key)), []);
-    assert.deepEqual(calls, []);
 });
 
 const oldPreset = { Source: 'TUNEIN', Location: '/old', Type: 'stationurl', ItemName: 'Old station' };
