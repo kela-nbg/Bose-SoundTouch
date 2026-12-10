@@ -3,7 +3,10 @@ import htm from 'htm';
 import { api } from './api.js';
 import { PrototypeRadioBrowser } from './components/TuneInBrowser.js';
 import { verifyPresetIsolation } from './prototypeContent.js';
-import { createPrototypeRadio, radioActionReason, radioContent, radioProviders } from './prototypeRadio.js';
+import {
+    createPrototypeRadio, internetRadioName, internetRadioSource, radioActionReason, radioContent,
+    radioProviderLinks, radioProviders,
+} from './prototypeRadio.js';
 import { DeviceLibrary } from './components/Library.js';
 import { createPrototypeLibrary, libraryPlaybackReason } from './prototypeLibrary.js';
 import { SourceIcon } from './sourceIcons.js';
@@ -18,8 +21,8 @@ import {
     confirmedVolume, createPrototypeVolume, muteAction, transportActions, usePrototypeTransport,
 } from './prototypeControls.js';
 
-const sources = [...baseSources.map(source => source.id === 'radio' ? { ...source, name: 'Web radio' } : source),
-    { id: 'radio-browser', name: 'Web radio' }];
+const sources = [...baseSources.map(source => source.id === 'radio' ? { ...source, name: internetRadioName } : source),
+    { id: 'radio-browser', name: internetRadioName }];
 const html = htm.bind(h);
 const root = document.getElementById('app');
 let devices = cards.map(card => ({
@@ -77,9 +80,8 @@ let radio;
 
 function radioContext() {
     const route = resolveRoute(location.hash, devices, sources);
-    if (!['radio', 'radio-browser'].includes(route.source?.id)) return null;
-    const provider = route.source.id === 'radio-browser' ? 'radiobrowser' : 'tunein';
-    return { device: route.device, provider };
+    const provider = Object.keys(radioProviders).find(id => radioProviders[id].route === route.source?.id);
+    return provider ? { device: route.device, provider } : null;
 }
 
 function currentLibraryDevice() {
@@ -208,16 +210,15 @@ function PhysicalPresets({ presets, assignment, onSlot }) {
 }
 
 function MusicSources({ device, items }) {
+    const { otherItems, ...radioSource } = internetRadioSource(device, items);
     return html`<section class="at-panel">
         <h2>Music sources</h2>
         ${!items ? html`<p class="at-muted">Source availability unknown.</p>` :
             items.length === 0 ? html`<p class="at-muted">No sources reported.</p>` :
-                items.map(({ key, type, name, available, route, active }) => {
+                otherItems.map(({ key, type, name, available, route, active }) => {
                     const title = html`<${SourceIcon} source=${type} className="at-icon" />
                         <span>${name || sourceLabel(type)}</span>
                         ${active && html`<span>Active</span>`}`;
-                    if (['RADIO_BROWSER', 'TUNEIN'].includes(type)) return html`<div class="at-row at-source-row"
-                        key=${key}>${title}${!available && html`<span class="at-muted">Unavailable</span>`}</div>`;
                     return available && route
                         ? html`<a class="at-row at-source-row" key=${key} href=${sourcePath(device.id, route.id)}>
                             ${title}<span aria-hidden="true">→</span>
@@ -227,9 +228,11 @@ function MusicSources({ device, items }) {
                             ${!route && html`<span class="at-muted">Not integrated</span>`}
                         </div>`;
                 })}
-        <a class="at-row at-source-row" href=${sourcePath(device.id, 'radio')}>
+        <a class="at-row at-source-row" href=${radioSource.href}>
             <${SourceIcon} source="RADIO_BROWSER" className="at-icon" />
-            <span>Browse web radio</span><span aria-hidden="true">→</span>
+            <span>${radioSource.name}</span>
+            ${radioSource.active && html`<span>Active</span>`}
+            <span aria-hidden="true">→</span>
         </a>
         ${!items?.some(item => item.available && item.route?.id === 'library') && html`
             <a class="at-row at-source-row" href=${sourcePath(device.id, 'library')}>
@@ -292,17 +295,22 @@ function SourceControls({ device, transports }) {
 function RadioPage({ device, transports, transportBusy }) {
     const radioView = radio.state();
     const { assignment } = radioView;
-    const presets = detail?.cardId === device.id ? detail.presets : null;
+    const deviceDetail = detail?.cardId === device.id ? detail : null;
+    const presets = deviceDetail?.presets;
+    const providers = radioProviderLinks(device, deviceDetail?.sources);
     const radioBusy = () => transportBusy() || library.busy();
     const actionReason = radioActionReason(device, radioView.provider);
     const playbackReason = Number.isSafeInteger(device.target?.status.nowPlayingRevision)
         ? '' : 'Playback verification is unavailable.';
     return html`<${SourceControls} device=${device} transports=${transports} />
         <nav class="at-radio-toolbar" aria-label="Radio providers">
-            ${Object.entries(radioProviders).map(([id, provider]) => html`
-                <a href=${sourcePath(device.id, id === 'tunein' ? 'radio' : 'radio-browser')}
-                    aria-current=${provider === radioView.provider ? 'page' : undefined}>${provider.name}</a>`)}
+            ${providers.map(({ provider, href, active, available }) => html`
+                <a href=${href} aria-current=${provider === radioView.provider ? 'page' : undefined}>
+                    ${provider.name}${active ? ' · Active' : !available ? ' · Browse only' : ''}
+                </a>`)}
         </nav>
+        ${!actionReason && !presets?.bankReady && html`
+            <p class="at-muted">${presets?.reason || 'Preset assignment requires a verified physical preset bank.'}</p>`}
         ${assignment && presets && html`
             <div id="at-radio-assignment" tabindex="-1" aria-label="Assign physical preset">
                 <${PhysicalPresets}

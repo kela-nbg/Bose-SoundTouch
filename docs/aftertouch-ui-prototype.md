@@ -255,7 +255,7 @@ timeout, connection loss, or navigation never triggers automatic replay.
 
 Sources come from the selected device's advertised inventory on the shared
 live connection. Ready RadioBrowser and Bluetooth rows open their preview
-with a back link to the same device. The library row opens the AT-06 browser. Web radio is covered under AT-07 below. Other advertised
+with a back link to the same device. The library row opens the AT-06 browser. Internetradio is covered under AT-07 below. Other advertised
 sources show their availability and have a **Not integrated** label. Opening a
 preview sends no device command. The physical bank is read on detail entry or
 fresh target acquisition and again on selection, with no background polling.
@@ -422,10 +422,13 @@ Revert the AT-06 commit to roll back the prototype Library route. There is
 no stored frontend state or migration to reverse. Removing
 `ui=prototype` from the URL opens the default player.
 
-## AT-07 web radio and physical preset assignment
+## AT-07 Internetradio and physical preset assignment
 
-Open **Browse web radio** from either prototype device. The device remains
-the target across both provider tabs. TuneIn supports explicit category
+Open **Internetradio** from either prototype device. The single source row
+shows whether a radio provider is active and opens the active ready provider
+or another ready provider when available. Both historical provider links
+remain valid for the selected device. The provider chooser marks the active
+provider and identifies providers available for browsing only. TuneIn supports explicit category
 navigation, search and pagination through returned cursors. Radio Browser
 supports explicit search. Entering either tab is passive. Changing provider,
 device binding or connectivity discards the previous view and its pending
@@ -439,6 +442,14 @@ physical speaker and matching source, location and playing state. The prototype
 reports a rejection or an unverified outcome if it cannot establish playback.
 Zone playback is disabled because preserving the zone for provider selects has
 not been established.
+
+### Favorites
+
+TuneIn stores favorite markers by station ID in service-wide storage. Its
+POST and DELETE handlers can create and remove markers, but the service
+has no supported list or status read, and the marker key has no speaker or
+account scope. Radio Browser exposes no persisted favorites API here. The
+prototype displays this limitation and provides no favorite controls.
 
 ### Physical presets
 
@@ -475,10 +486,10 @@ Marge reassignment. No management setting is changed.
 | T04 Categories | Mocked TuneIn browse, category navigation and cursor paging pass. Poe verified TuneIn navigation live. Live paging pending. |
 | T05 Confirmed play | Both provider commands require target verification and matching newer readback in mocks. Live playback pending separate approval. |
 | T06 Unavailable station | Missing playback link is blocked and unmatched readback stays unverified locally. Live unavailable stream pending separate approval. |
-| T07 Add favorite | Out of scope per Jan. |
-| T08 Remove favorite | Out of scope per Jan. |
-| T09 Persistence after reload | Out of scope per Jan. |
-| T10 Favorites list | Out of scope per Jan. |
+| T07 Add favorite | Unavailable. The TuneIn marker write cannot be verified through a supported status read. |
+| T08 Remove favorite | Unavailable. The TuneIn marker delete cannot be verified through a supported status read. |
+| T09 Persistence after reload | Unavailable. There is no supported read after reload. |
+| T10 Favorites list | Unavailable. There is no supported list endpoint. |
 | T11 Free slot | Mocked store into an empty slot confirms the physical bank. Live write pending separate approval on an isolated registration. |
 | T12 Confirm overwrite | Local tests require explicit confirmation for occupied slots. Live write pending separate approval. |
 | T13 Cancel overwrite | Local cancel dispatches no store. Browser interaction pending. |

@@ -1,9 +1,33 @@
+import { sourcePath } from './prototypeNavigation.mjs';
 import { saveRadioPreset } from './prototypeContent.js';
 
 export const radioProviders = {
-    tunein: { name: 'TuneIn', source: 'TUNEIN', search: 'tuneInSearch', play: 'tuneInPlayChecked' },
-    radiobrowser: { name: 'Radio Browser', source: 'RADIO_BROWSER', search: 'radioBrowserSearch', play: 'radioBrowserPlayChecked' },
+    tunein: { name: 'TuneIn', route: 'radio', source: 'TUNEIN', search: 'tuneInSearch', play: 'tuneInPlayChecked' },
+    radiobrowser: { name: 'Radio Browser', route: 'radio-browser', source: 'RADIO_BROWSER', search: 'radioBrowserSearch', play: 'radioBrowserPlayChecked' },
 };
+
+export const internetRadioName = 'Internetradio';
+
+export function radioProviderLinks(device, items) {
+    return Object.values(radioProviders).map(provider => ({
+        provider,
+        href: sourcePath(device.id, provider.route),
+        available: radioSourceReady(device.target, provider),
+        active: items?.some(item => item.type === provider.source && item.active) ?? false,
+    }));
+}
+
+export function internetRadioSource(device, items) {
+    const providers = radioProviderLinks(device, items);
+    const preferred = providers.find(link => link.active && link.available) ||
+        providers.find(link => link.available) || providers[0];
+    return {
+        name: internetRadioName,
+        href: preferred.href,
+        active: providers.some(link => link.active),
+        otherItems: items?.filter(item => providers.every(({ provider }) => provider.source !== item.type)),
+    };
+}
 
 export function radioContent(provider, item) {
     const link = item?._links?.bmx_playback;
@@ -20,14 +44,20 @@ export function radioActionReason(device, provider) {
     if (!transport || transport.identity !== target.identity || transport.cardId !== device.id) {
         return 'Standalone status could not be verified.';
     }
-    const { sources, sourcesStale } = target.status;
-    const matching = Array.isArray(sources?.SourceItem) && sources.SourceItem.filter(item =>
-        item.Source === provider.source && (!item.SourceAccount || item.SourceAccount === provider.source));
-    if (sourcesStale || (sources?.DeviceID && sources.DeviceID !== target.hardwareId) ||
-        matching?.length !== 1 || matching[0].Status !== 'READY') {
+    if (!radioSourceReady(target, provider)) {
         return provider.name + ' availability on this speaker could not be verified.';
     }
     return '';
+}
+
+function radioSourceReady(target, provider) {
+    if (!target) return false;
+    const { sources, sourcesStale } = target.status;
+    if (sourcesStale || (sources?.DeviceID && sources.DeviceID !== target.hardwareId) ||
+        !Array.isArray(sources?.SourceItem)) return false;
+    const matching = sources.SourceItem.filter(item =>
+        item?.Source === provider.source && (!item.SourceAccount || item.SourceAccount === provider.source));
+    return matching.length === 1 && matching[0].Status === 'READY';
 }
 
 function pathFor(item) {

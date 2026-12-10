@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { presetSlots, verifyPresetIsolation } from '../static/js/prototypeContent.js';
-import { createPrototypeRadio, radioProviders } from '../static/js/prototypeRadio.js';
+import { detailSources, presetSlots, verifyPresetIsolation } from '../static/js/prototypeContent.js';
+import { createPrototypeRadio, internetRadioSource, radioActionReason, radioProviderLinks, radioProviders } from '../static/js/prototypeRadio.js';
 
 const station = { name: 'Station', _links: { bmx_playback: { href: '/v1/playback/station/s1', type: 'stationurl' } } };
 const category = { name: 'Local', _links: { bmx_navigate: { href: '/v1/navigate/sub/1/YQ' } } };
@@ -54,6 +54,39 @@ function fixture(overrides = {}, options = {}) {
     radio.sync();
     return { radio, calls, context, api };
 }
+
+test('Internetradio combines provider rows and preserves device-specific links and activity', () => {
+    const { context: { device }, calls } = fixture();
+    const library = { Source: 'STORED_MUSIC', Status: 'READY', DisplayName: 'Music library' };
+    const status = device.target.status;
+    status.sources.SourceItem.push(library);
+    status.nowPlaying = { Source: 'RADIO_BROWSER', PlayStatus: 'PLAY_STATE' };
+    const items = detailSources(status, [{ type: 'STORED_MUSIC', id: 'library' }]);
+    const links = radioProviderLinks(device, items);
+    assert.deepEqual(links.map(({ provider, href, available, active }) => [provider.name, href, available, active]), [
+        ['TuneIn', '#/devices/one/sources/radio', true, false],
+        ['Radio Browser', '#/devices/one/sources/radio-browser', true, true],
+    ]);
+    assert.deepEqual(internetRadioSource(device, items), {
+        name: 'Internetradio', href: links[1].href, active: true, otherItems: [items[2]],
+    });
+
+    const otherStatus = { sources: { SourceItem: [{ Source: 'TUNEIN', Status: 'READY' }] } };
+    const other = { ...device, id: 'two', target: { ...device.target, status: otherStatus } };
+    assert.deepEqual(radioProviderLinks(other).map(({ href, available }) => [href, available]), [
+        ['#/devices/two/sources/radio', true],
+        ['#/devices/two/sources/radio-browser', false],
+    ]);
+    assert.equal(internetRadioSource(other).href, '#/devices/two/sources/radio');
+    assert.equal(internetRadioSource(other).active, false);
+
+    status.sources.SourceItem[0].SourceAccount = 'different-account';
+    assert.equal(radioProviderLinks(device, items)[0].available, false);
+    assert.match(radioActionReason(device, radioProviders.tunein), /could not be verified/);
+    status.sourcesStale = true;
+    assert.ok(radioProviderLinks(device).every(link => !link.available));
+    assert.deepEqual(calls, []);
+});
 
 test('T01 T02 T04: opening is passive, TuneIn supports categories and returned search cursors', async () => {
     const { radio, calls } = fixture();

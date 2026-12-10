@@ -169,7 +169,11 @@ export function TuneInBrowser({
                             const play = playbackInfo(item);
                             return html`
                                 <li key=${item._links?.self?.href || i} class="tunein-item" onClick=${() => navigate(item)}>
-                                    <${StationDescription} item=${item} />
+                                    ${item.imageUrl ? html`<img class="tunein-thumb" src=${item.imageUrl} alt="" />` : null}
+                                    <div class="tunein-item-info">
+                                        <span class="tunein-item-name">${item.name}</span>
+                                        ${item.subtitle ? html`<span class="tunein-item-desc">${item.subtitle}</span>` : null}
+                                    </div>
                                     ${play ? html`
                                         <button
                                             class="tunein-play-btn"
@@ -223,7 +227,7 @@ export function TuneInBrowser({
     `;
 }
 
-export function StationDescription({ item }) {
+function StationDescription({ item }) {
     return html`
         ${item.imageUrl ? html`<img class="tunein-thumb" src=${item.imageUrl} alt="" />` : null}
         <div class="tunein-item-info">
@@ -251,6 +255,7 @@ export function PrototypeRadioBrowser({ radio, device, reason, transportBusy, st
                 ? html`<span aria-current="location">${frame.label}</span>`
                 : html`<button type="button" onClick=${() => radio.navTo(index)}>${frame.label}</button>`)}
         </nav>`}
+        <p class="at-muted">Favorites are unavailable. This service cannot read your saved stations.</p>
         ${reason && html`<p class="at-muted">${reason}</p>`}
         <p role="status">${view.loading ? 'Loading…' : view.error || view.message ||
             (view.stack.length > 0 && view.sections.every(section => !section.items.length && !section.cursor) ? 'No results.' : '')}</p>
