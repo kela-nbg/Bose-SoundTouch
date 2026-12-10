@@ -2,6 +2,7 @@ import { h } from 'preact';
 import { useState } from 'preact/hooks';
 import htm from 'htm';
 import { api } from '../api.js';
+import { StationDescription } from './TuneInBrowser.js';
 
 const html = htm.bind(h);
 
@@ -81,11 +82,7 @@ export function RadioBrowser({
                     const play = item._links?.bmx_playback;
                     return html`
                         <li key=${item.stationuuid || i} class="tunein-item">
-                            ${item.imageUrl ? html`<img class="tunein-thumb" src=${item.imageUrl} alt="" />` : null}
-                            <div class="tunein-item-info">
-                                <span class="tunein-item-name">${item.name}</span>
-                                ${item.subtitle ? html`<span class="tunein-item-desc">${item.subtitle}</span>` : null}
-                            </div>
+                            <${StationDescription} item=${item} />
                             ${play ? html`
                                 <button
                                     class="tunein-play-btn"

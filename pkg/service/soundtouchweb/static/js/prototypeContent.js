@@ -1,4 +1,5 @@
 import { sameContentLocation } from './contentLocation.mjs';
+import { verifyPresetEdit } from './presetMove.mjs';
 
 const slotIds = [1, 2, 3, 4, 5, 6];
 const activePlayback = new Set(['PLAY_STATE', 'PAUSE_STATE', 'BUFFERING_STATE']);
@@ -116,6 +117,60 @@ function checkedStatus(response, target) {
         ? status : null;
 }
 
+const isolationMessage = 'Saving is unavailable. The service could not verify that this preset stays on the selected speaker.';
+
+export async function verifyPresetIsolation(info, origin, fetchRegistry = fetch, signal) {
+    try {
+        const account = info?.marge_account_uuid;
+        const marge = new URL(info?.marge_url);
+        if (!/^[a-zA-Z0-9_-]+$/.test(account || '') || marge.origin !== origin ||
+            marge.pathname !== '/' || marge.search || marge.hash || marge.username || marge.password) return false;
+        // This endpoint lists the entire registry, even though its URL contains an account ID.
+        const response = await fetchRegistry('/api/mgmt/accounts/' + encodeURIComponent(account) + '/speakers', {
+            method: 'GET', cache: 'no-store', redirect: 'error', signal,
+        });
+        if (!response.ok) return false;
+        const { speakers } = await response.json();
+        return Array.isArray(speakers) && speakers.length === 1 && speakers[0]?.deviceId === info.device_id;
+    } catch {
+        return false;
+    }
+}
+
+export async function saveRadioPreset({ api, target, cardId, transport, slot, content, expected,
+    isCurrent, getSlot, verifyTransport, verifyIsolation, acceptReadback }) {
+    let identity;
+    const guardedAPI = {
+        async devicePresets(id, options) {
+            const response = await api.devicePresets(id, options);
+            const status = checkedStatus(response, target);
+            if (!status || !readBank(status.presets)) throw new Error('Could not verify the physical preset bank.');
+            identity = response.data.info;
+            return response;
+        },
+        async storePresetContent(id, number, item, options) {
+            const verified = isCurrent() && await timedRead(() => verifyTransport(cardId, transport)) &&
+                isCurrent() && await timedRead(signal => verifyIsolation(identity, signal));
+            if (!verified || !isCurrent()) {
+                const error = new Error(isolationMessage + ' Check registration and standalone status.');
+                error.definitive = true;
+                throw error;
+            }
+            const latest = getSlot(number);
+            if (!latest || (latest.item ? slotKey(latest.item) : null) !== (expected ? slotKey(expected) : null)) {
+                const error = new Error('The preset changed. Reopen the editor before editing it.');
+                error.definitive = true;
+                throw error;
+            }
+            return api.storePresetContent(id, number, item, options);
+        },
+    };
+    return verifyPresetEdit({
+        api: guardedAPI, deviceId: target.id, physicalId: target.hardwareId, epoch: target.status.epoch,
+        slot, content, expected, isCurrent, onStatusReadback: acceptReadback,
+    });
+}
+
 export function createPrototypeContent({ api, onChange, acceptReadback, verifyTransport, detailId }) {
     let owner;
     let context;
@@ -131,6 +186,8 @@ export function createPrototypeContent({ api, onChange, acceptReadback, verifyTr
         const status = checkedStatus(response, target);
         const bank = readBank(status?.presets);
         if (!bank) return false;
+        const { device_id, marge_account_uuid, marge_url } = response.data.info;
+        session.presetIdentity = { device_id, marge_account_uuid, marge_url };
         acceptReadback(target.id, status, response.data.info);
         // The socket may already have published a newer bank while this read ran.
         if (owner !== session || !readBank(context.target?.status.presets)) return false;
@@ -170,7 +227,7 @@ export function createPrototypeContent({ api, onChange, acceptReadback, verifyTr
             route?.identity !== target.identity ? 'Preset selection requires a verified standalone speaker.' :
             !Number.isSafeInteger(target.status.nowPlayingRevision) ? 'Playback verification is unavailable.' : '';
         return {
-            slots, reason, busy: Boolean(operation), message: owner?.message ||
+            slots, reason, presetIdentity: owner?.presetIdentity, bankReady: Boolean(owner?.ready && readBank(status?.presets)), busy: Boolean(operation), message: owner?.message ||
                 (owner?.loading ? 'Reading physical presets…' : owner?.key && !owner.ready ? 'Could not read physical presets.' : ''),
         };
     }

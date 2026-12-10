@@ -1,11 +1,14 @@
 import { h, render } from 'preact';
 import htm from 'htm';
 import { api } from './api.js';
+import { PrototypeRadioBrowser } from './components/TuneInBrowser.js';
+import { verifyPresetIsolation } from './prototypeContent.js';
+import { createPrototypeRadio, radioActionReason, radioContent, radioFavorites, radioProviders } from './prototypeRadio.js';
 import { DeviceLibrary } from './components/Library.js';
 import { createPrototypeLibrary, libraryPlaybackReason } from './prototypeLibrary.js';
 import { SourceIcon } from './sourceIcons.js';
 import { mergeDevicesSnapshot, mergeStatusUpdate } from './app.js';
-import { artworkURL, devices as cards, readPrototypeConfig, sources, startPrototypeLiveState } from './prototypeData.js';
+import { artworkURL, devices as cards, readPrototypeConfig, sources as baseSources, startPrototypeLiveState } from './prototypeData.js';
 import { sourceLabel } from './sourceLabels.js';
 import {
     createLibraryHistory, devicePath, libraryDeviceId, libraryHistoryEntry, resolveRoute, sourcePath,
@@ -15,6 +18,8 @@ import {
     confirmedVolume, createPrototypeVolume, muteAction, transportActions, usePrototypeTransport,
 } from './prototypeControls.js';
 
+const sources = [...baseSources.map(source => source.id === 'radio' ? { ...source, name: 'Web radio' } : source),
+    { id: 'radio-browser', name: 'Web radio' }];
 const html = htm.bind(h);
 const root = document.getElementById('app');
 let devices = cards.map(card => ({
@@ -68,6 +73,14 @@ const acceptReadback = (...args) => stopLiveState?.acceptReadback(...args);
 const verifyTransport = (...args) => stopLiveState?.verifyTransport(...args);
 let volumes;
 let library;
+let radio;
+
+function radioContext() {
+    const route = resolveRoute(location.hash, devices, sources);
+    if (!['radio', 'radio-browser'].includes(route.source?.id)) return null;
+    const provider = route.source.id === 'radio-browser' ? 'radiobrowser' : 'tunein';
+    return { device: route.device, provider };
+}
 
 function currentLibraryDevice() {
     return getDevice(libraryDeviceId(location.hash, devices, sources));
@@ -90,7 +103,7 @@ function Controls({ device, transports }) {
     const transport = transports[route?.cardId];
     const leader = getDevice(route?.cardId);
     const controllers = Object.values(transports);
-    const busy = library.busy() || transport?.busy || controllers.some(controller =>
+    const busy = library.busy() || radio.busy() || transport?.busy || controllers.some(controller =>
         controller.isGroupBusy() || (route?.group && controller.busy));
     const actions = transportActions(leader?.target);
     actions.mute = muteAction(device.target, route);
@@ -109,7 +122,7 @@ function Controls({ device, transports }) {
                 disabled=${!actions[name] || !transport || busy}
                 onClick=${() => {
                     const latest = getDevice(device.id)?.transport;
-                    if (library.busy() || latest?.identity !== route?.identity ||
+                    if (library.busy() || radio.busy() || latest?.identity !== route?.identity ||
                         controllers.some(controller => controller.isGroupBusy() || (route?.group && controller.isBusy()))) return;
                     transport?.run(latest, name, actions[name], device.id);
                 }}>
@@ -148,7 +161,8 @@ function Grouping() {
             aria-busy=${Boolean(busy)}>
             ${actions.map(({ leader, key, remove }) => html`<button key=${key} type="button"
                 aria-label=${remove ? 'Ungroup devices' : `Group with ${cards[leader].name} as leader`}
-                onClick=${() => stopLiveState?.runGrouping(key)}>
+                disabled=${radio.busy()}
+                onClick=${() => { if (!radio.busy()) stopLiveState?.runGrouping(key); }}>
                 ${remove ? 'Ungroup' : cards[leader].name}
             </button>`)}
         </div>
@@ -160,9 +174,11 @@ function Grouping() {
     </section>`;
 }
 
-function PhysicalPresets({ presets }) {
+function PhysicalPresets({ presets, assignment, onSlot }) {
+    const assigning = Boolean(assignment);
+    const heading = assigning ? 'Assign ' + assignment.item.name : 'Physical presets';
     return html`<section class="at-panel">
-        <h2>Physical presets</h2>
+        <h2>${heading}</h2>
         <div class="at-preset-grid" aria-busy=${Boolean(presets.busy)}>
             ${presets.slots.map(({ id, state, item, active }) => {
                 const art = item && artworkURL({ ContentItem: item });
@@ -170,8 +186,10 @@ function PhysicalPresets({ presets }) {
                 const source = typeof item?.Source === 'string' && item.Source ? sourceLabel(item.Source) : '';
                 return html`<button key=${id} type="button" class="at-preset"
                     aria-current=${active ? 'true' : undefined}
-                    disabled=${state !== 'Ready' || Boolean(presets.reason) || presets.busy}
-                    onClick=${() => stopLiveState?.selectPreset(id, item)}>
+                    aria-pressed=${assigning ? assignment.slot?.id === id : undefined}
+                    disabled=${assigning ? !presets.bankReady || presets.busy :
+                        state !== 'Ready' || Boolean(presets.reason) || presets.busy}
+                    onClick=${() => assigning ? onSlot(id) : stopLiveState?.selectPreset(id, item)}>
                     <span class="at-muted">Preset ${id}</span>
                     <span class="at-preset-media" aria-hidden="true">
                         ${art ? html`<img class="at-preset-art" src=${art} alt="" referrerpolicy="no-referrer" />`
@@ -184,7 +202,7 @@ function PhysicalPresets({ presets }) {
                 </button>`;
             })}
         </div>
-        ${presets.reason && html`<p class="at-muted">${presets.reason}</p>`}
+        ${!assigning && presets.reason && html`<p class="at-muted">${presets.reason}</p>`}
         <p class="at-control-status" role="status">${presets.message}</p>
     </section>`;
 }
@@ -198,6 +216,8 @@ function MusicSources({ device, items }) {
                     const title = html`<${SourceIcon} source=${type} className="at-icon" />
                         <span>${name || sourceLabel(type)}</span>
                         ${active && html`<span>Active</span>`}`;
+                    if (['RADIO_BROWSER', 'TUNEIN'].includes(type)) return html`<div class="at-row at-source-row"
+                        key=${key}>${title}${!available && html`<span class="at-muted">Unavailable</span>`}</div>`;
                     return available && route
                         ? html`<a class="at-row at-source-row" key=${key} href=${sourcePath(device.id, route.id)}>
                             ${title}<span aria-hidden="true">→</span>
@@ -207,6 +227,10 @@ function MusicSources({ device, items }) {
                             ${!route && html`<span class="at-muted">Not integrated</span>`}
                         </div>`;
                 })}
+        <a class="at-row at-source-row" href=${sourcePath(device.id, 'radio')}>
+            <${SourceIcon} source="RADIO_BROWSER" className="at-icon" />
+            <span>Browse web radio</span><span aria-hidden="true">→</span>
+        </a>
         ${!items?.some(item => item.available && item.route?.id === 'library') && html`
             <a class="at-row at-source-row" href=${sourcePath(device.id, 'library')}>
                 <${SourceIcon} source="STORED_MUSIC" className="at-icon" />
@@ -258,6 +282,69 @@ function Detail({ device, transports }) {
         </div>`;
 }
 
+function SourceControls({ device, transports }) {
+    return html`<details class="at-panel at-library-controls">
+        <summary>Speaker controls</summary>
+        <${Controls} device=${device} transports=${transports} />
+    </details>`;
+}
+
+function RadioPage({ device, transports, transportBusy }) {
+    const radioView = radio.state();
+    const { provider } = radioContext();
+    const { assignment } = radioView;
+    const presets = detail?.cardId === device.id ? detail.presets : null;
+    const radioBusy = () => transportBusy() || library.busy();
+    const actionReason = radioActionReason(device, radioView.provider);
+    const playbackReason = Number.isSafeInteger(device.target?.status.nowPlayingRevision)
+        ? '' : 'Playback verification is unavailable.';
+    return html`<${SourceControls} device=${device} transports=${transports} />
+        <nav class="at-radio-toolbar" aria-label="Radio providers">
+            ${Object.entries(radioProviders).map(([id, provider]) => html`
+                <a href=${sourcePath(device.id, id === 'tunein' ? 'radio' : 'radio-browser')}
+                    aria-current=${provider === radioView.provider ? 'page' : undefined}>${provider.name}</a>`)}
+        </nav>
+        <section class="at-panel" aria-label="Favorites">
+            <h2>Favorites</h2>
+            <p class="at-muted">${radioFavorites[provider]}</p>
+        </section>
+        ${assignment && presets && html`
+            <div id="at-radio-assignment" tabindex="-1" aria-label="Assign physical preset">
+                <${PhysicalPresets}
+                    presets=${{ ...presets, busy: !assignment.isolated || radio.busy() || radioBusy() ||
+                        Boolean(actionReason) }}
+                    assignment=${assignment} onSlot=${radio.chooseSlot} />
+                <section class="at-panel">
+                    ${assignment.slot && html`<p>${assignment.slot.item
+                        ? 'Replace ' + (assignment.slot.item.ItemName || 'the existing preset') +
+                            ' in slot ' + assignment.slot.id + ' on ' + device.name + '?'
+                        : 'Save to preset ' + assignment.slot.id + ' on ' + device.name + '?'}</p>`}
+                    <p class="at-muted" role="status">${assignment.checking ? 'Checking preset isolation…' :
+                        !assignment.isolated
+                            ? 'Saving is unavailable. The service could not verify a registry containing only this speaker.'
+                            : ''}</p>
+                    <div class="at-radio-toolbar">
+                        ${assignment.slot && html`<button type="button"
+                            disabled=${radio.busy() || radioBusy() || !presets.bankReady ||
+                                Boolean(actionReason)}
+                            onClick=${() => radio.confirmPreset(radioBusy)}
+                            >${assignment.slot.item ? 'Confirm overwrite' : 'Save preset'}</button>`}
+                        <button type="button" disabled=${radio.busy()} onClick=${radio.cancelPreset}>Cancel</button>
+                    </div>
+                </section>
+            </div>`}
+        <${PrototypeRadioBrowser} radio=${radio} device=${device}
+            reason=${actionReason || playbackReason} transportBusy=${radioBusy} radioContent=${radioContent}
+            stationActions=${item => html`<button type="button"
+                disabled=${Boolean(actionReason) ||
+                    radioView.loading || !presets?.bankReady || radio.busy() || radioBusy()}
+                aria-label=${'Assign ' + item.name + ' to a preset on ' + device.name}
+                onClick=${() => {
+                    radio.choosePreset(item);
+                    document.getElementById('at-radio-assignment')?.focus();
+                }}>Assign preset</button>`} />`;
+}
+
 function Prototype() {
     // These controllers stay mounted as the hash route changes.
     const [first, second] = cards;
@@ -267,6 +354,7 @@ function Prototype() {
     };
     const route = resolveRoute(location.hash, devices, sources);
     const transportBusy = () => Object.values(transports).some(controller => controller.isBusy());
+    const radioView = radio.state();
     const missingDevice = route.level === 0 &&
         location.hash.startsWith('#/devices/');
 
@@ -288,14 +376,12 @@ function Prototype() {
                 <p class="at-context">${route.device.name} · <${Reachability} device=${route.device} /></p>
                 <h1>${route.source.name}</h1>
                 ${route.source.id === 'library' ? html`
-                    <details class="at-panel at-library-controls">
-                        <summary>Speaker controls</summary>
-                        <${Controls} device=${route.device} transports=${transports} />
-                    </details>
+                    <${SourceControls} device=${route.device} transports=${transports} />
                     <section class="at-panel">
                         <${DeviceLibrary} library=${library} device=${route.device}
                             playbackReason=${libraryPlaybackReason(route.device)} transportBusy=${transportBusy} />
-                    </section>` : html`<section class="at-panel">
+                    </section>` : radioView ? html`
+                    <${RadioPage} device=${route.device} transports=${transports} transportBusy=${transportBusy} />` : html`<section class="at-panel">
                         <p class="at-muted">Source preview placeholder</p>
                     </section>`}`}
         </main>
@@ -303,6 +389,7 @@ function Prototype() {
 }
 
 function showRoute() {
+    radio.sync();
     render(html`<${Prototype} />`, root);
     const state = library.state();
     if (restoreScroll && state && !state.loading && !state.refreshing) {
@@ -315,7 +402,7 @@ function showRoute() {
 document.body.classList.add('at-prototype');
 function detailId() {
     const route = resolveRoute(location.hash, cards, sources);
-    return route.level === 1 ? route.device.id : null;
+    return route.level === 1 || ['radio', 'radio-browser'].includes(route.source?.id) ? route.device.id : null;
 }
 
 const libraryHistory = createLibraryHistory(history, Date.now().toString(36));
@@ -367,6 +454,11 @@ function start() {
         onChange: () => { if (stopLiveState) showRoute(); },
         onNavigate: onLibraryNavigate,
     });
+    radio = createPrototypeRadio({
+        api, getContext: radioContext, acceptReadback, verifyTransport, onChange: () => { if (stopLiveState) showRoute(); },
+        getPresets: () => detail?.cardId === detailId() ? detail?.presets : null,
+        verifyIsolation: (info, signal) => verifyPresetIsolation(info, location.origin, fetch, signal),
+    });
     stopLiveState = startPrototypeLiveState({
         config: readPrototypeConfig(window),
         mergeDevicesSnapshot,
@@ -398,6 +490,7 @@ window.addEventListener('pagehide', () => {
     stopLiveState?.();
     stopLiveState = undefined;
     library.sync(null);
+    radio.dispose();
     Object.values(volumes || {}).forEach(volume => volume.dispose());
     render(null, root);
     window.removeEventListener('hashchange', onRouteChange);

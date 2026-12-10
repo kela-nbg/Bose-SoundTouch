@@ -4,8 +4,7 @@ Open `/app/?ui=prototype` on an isolated AfterTouch service. The overview
 always shows **SoundTouch 10** and **SoundTouch Wireless Link**. Device details
 and source pages use those same cards and follow their live state. The card
 links, back links and browser history use stable routes. Device details show
-the physical presets and advertised sources for the selected speaker. Source
-pages remain read-only previews.
+the physical presets and advertised sources for the selected speaker. The music library and web radio pages use the selected device context.
 
 ## Isolated runtime configuration
 
@@ -256,7 +255,7 @@ timeout, connection loss, or navigation never triggers automatic replay.
 
 Sources come from the selected device's advertised inventory on the shared
 live connection. Ready RadioBrowser and Bluetooth rows open their preview
-with a back link to the same device. The library row opens the AT-06 browser. Other advertised
+with a back link to the same device. The library row opens the AT-06 browser. Web radio is covered under AT-07 below. Other advertised
 sources show their availability and have a **Not integrated** label. Opening a
 preview sends no device command. The physical bank is read on detail entry or
 fresh target acquisition and again on selection, with no background polling.
@@ -422,3 +421,89 @@ registration, removal or grouping commands.
 Revert the AT-06 commit to roll back the prototype Library route. There is
 no stored frontend state or migration to reverse. Removing
 `ui=prototype` from the URL opens the default player.
+
+## AT-07 web radio, favorites and physical preset assignment
+
+Open **Browse web radio** from either prototype device. The device remains
+the target across both provider tabs. TuneIn supports explicit category
+navigation, search and pagination through returned cursors. Radio Browser
+supports explicit search. Entering either tab is passive. Changing provider,
+device binding or connectivity discards the previous view and its pending
+results. The source pages use the same speaker controls as AT-06 and volume
+changes leave the current results and category path in place.
+
+Play dispatches only from a named result with a supported playback link, to
+the selected online speaker with a ready provider source and freshly verified
+standalone status. Confirmation requires newer now-playing data from that
+physical speaker and matching source, location and playing state. The prototype
+reports a rejection or an unverified outcome if it cannot establish playback.
+Zone playback is disabled because preserving the zone for provider selects has
+not been established.
+
+### Favorites
+
+Block B inspected the TuneIn BMX POST and DELETE `/v1/favorite/{stationID}`
+routes and the datastore's `tunein/favorites` markers. Station IDs key these
+markers at service scope. The service has no corresponding list or status
+read, and Radio Browser exposes no favorites API through this integration.
+The prototype therefore displays the limitation for each provider. It does
+not change markers or maintain a parallel favorites list.
+
+### Physical presets
+
+**Assign preset** opens the same six physical slots AT-05 uses for the
+selected device. The editor loads the confirmed bank, shows the previous
+content in an occupied slot and requires a separate **Confirm overwrite**
+action. Cancel closes the editor. An empty slot also requires **Save preset**.
+The checked preset editor compares the current slot with the selected value,
+sends a named-content store to the selected physical identity and epoch, and
+publishes the confirmed bank through the existing status merge so it appears
+on return to AT-05. The assignment never selects or starts the station. A
+speaker that retains a single copy of a station may clear a duplicate slot
+on the same bank, which the editor reports.
+
+Preset sharing can occur through Marge after a physical store. Even the
+account's sharing-off mode allows an empty sibling to adopt a preset. The
+prototype requires the speaker to report this service origin as its Marge
+server and the existing management speaker registry to return exactly the
+selected speaker. That endpoint lists the entire registry, despite its
+account-shaped URL. Several registered speakers, unavailable management
+access, a different Marge origin or unverified standalone status disable
+saving. The radio editor rechecks isolation and standalone status before
+the guarded store. These are point-in-time checks. The existing backend has
+no atomic device-only store contract across a concurrent registration or
+Marge reassignment. No management setting is changed.
+
+### Original acceptance cases
+
+| Case | Local evidence and remaining live check |
+| --- | --- |
+| T01 Open without writes | Mocked open issues no provider call or playback write. Confirm passive opening on the service if needed. |
+| T02 Search | Mocked searches verify both provider APIs. Poe verified Radio Browser search live. TuneIn search remains pending live. |
+| T03 Stale reply | Deferred search results are ignored when a newer search or device switch wins. Real latency race pending. |
+| T04 Categories | Mocked TuneIn browse, category navigation and cursor paging pass. Poe verified TuneIn navigation live. Live paging pending. |
+| T05 Confirmed play | Both provider commands require target verification and matching newer readback in mocks. Live playback pending separate approval. |
+| T06 Unavailable station | Missing playback link is blocked and unmatched readback stays unverified locally. Live unavailable stream pending separate approval. |
+| T07 Add favorite | Blocked because persisted favorite status cannot be read. |
+| T08 Remove favorite | Blocked because persisted favorite status cannot be read. |
+| T09 Persistence after reload | Blocked because saved favorite state cannot be reloaded. |
+| T10 Favorites list | Blocked because no supported list API exists. |
+| T11 Free slot | Mocked store into an empty slot confirms the physical bank. Live write pending separate approval on an isolated registration. |
+| T12 Confirm overwrite | Local tests require explicit confirmation for occupied slots. Live write pending separate approval. |
+| T13 Cancel overwrite | Local cancel dispatches no store. Browser interaction pending. |
+| T14 Failed save | Local rejected write stays unconfirmed. A stale selection dispatches no store. Live failure pending. |
+| T15 Updated detail | Mocked confirmed bank enters the AT-05 status readback path. Live detail refresh pending separate approval. |
+| T16 Other device unchanged | Mocked store targets one physical identity and fails closed on a multi-speaker registry. Real cross-device isolation remains pending. |
+| T17 Zone play | Mocked grouped transport dispatches no provider play. Live grouped view pending. |
+| T18 Zoned preset | Mocked grouping blocks preset store. Live grouped view pending. |
+| T19 Mini-player volume preserves navigation | Source pages share AT-06 controls. Live volume change with navigation retained is pending separate approval. |
+| T20 Provider down | Mocked provider failure clears stale results and reports an error. Live provider outage pending. |
+| T21 Device offline | Mocked unavailable target blocks commands while provider browsing remains available. Live offline transition pending. |
+| T22 Device switch | Mocked device switch discards results and late replies. Browser navigation check pending. |
+| T23 Mobile | Shared physical slot grid and wrapping radio actions are implemented. Mobile browser rendering pending. |
+| T24 Prior prototype | Local prototype regression tests cover device overview, navigation, controls, zones, presets and DLNA. Live smoke test pending. |
+| T25 Default UI | Existing station browser regression tests cover the original provider playback payloads. Default UI browser smoke test pending. |
+
+The runner used local mocked and regression checks only. Poe's earlier live
+checks covered TuneIn navigation and Radio Browser search. No live playback,
+preset writes, favorite changes or deployment actions were performed by the runner.

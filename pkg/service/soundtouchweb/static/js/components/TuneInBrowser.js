@@ -169,11 +169,7 @@ export function TuneInBrowser({
                             const play = playbackInfo(item);
                             return html`
                                 <li key=${item._links?.self?.href || i} class="tunein-item" onClick=${() => navigate(item)}>
-                                    ${item.imageUrl ? html`<img class="tunein-thumb" src=${item.imageUrl} alt="" />` : null}
-                                    <div class="tunein-item-info">
-                                        <span class="tunein-item-name">${item.name}</span>
-                                        ${item.subtitle ? html`<span class="tunein-item-desc">${item.subtitle}</span>` : null}
-                                    </div>
+                                    <${StationDescription} item=${item} />
                                     ${play ? html`
                                         <button
                                             class="tunein-play-btn"
@@ -225,4 +221,62 @@ export function TuneInBrowser({
             ` : null}
         </div>
     `;
+}
+
+export function StationDescription({ item }) {
+    return html`
+        ${item.imageUrl ? html`<img class="tunein-thumb" src=${item.imageUrl} alt="" />` : null}
+        <div class="tunein-item-info">
+            <span class="tunein-item-name">${item.name}</span>
+            ${item.subtitle ? html`<span class="tunein-item-desc">${item.subtitle}</span>` : null}
+        </div>`;
+}
+
+export function PrototypeRadioBrowser({ radio, device, reason, transportBusy, stationActions, radioContent }) {
+    const view = radio.state();
+    const tuneIn = view.provider.source === 'TUNEIN';
+    return html`<section class="at-panel at-radio">
+        <h2>${view.provider.name}</h2>
+        <form class="at-radio-toolbar" onSubmit=${event => {
+            event.preventDefault();
+            radio.search(view.query);
+        }}>
+            <input type="search" aria-label=${'Search ' + view.provider.name} value=${view.query}
+                onInput=${event => radio.setQuery(event.currentTarget.value)} />
+            <button type="submit" disabled=${!view.query.trim()}>Search</button>
+            ${tuneIn && html`<button type="button" onClick=${() => radio.browse()}>Browse categories</button>`}
+        </form>
+        ${view.stack.length > 1 && html`<nav class="at-radio-toolbar" aria-label="TuneIn categories">
+            ${view.stack.map((frame, index) => index === view.stack.length - 1
+                ? html`<span aria-current="location">${frame.label}</span>`
+                : html`<button type="button" onClick=${() => radio.navTo(index)}>${frame.label}</button>`)}
+        </nav>`}
+        ${reason && html`<p class="at-muted">${reason}</p>`}
+        <p role="status">${view.loading ? 'Loading…' : view.error || view.message ||
+            (view.stack.length > 0 && view.sections.every(section => !section.items.length && !section.cursor) ? 'No results.' : '')}</p>
+        ${view.sections.map(section => html`<div>
+            ${section.name && html`<h3>${section.name}</h3>`}
+            <ul class="at-radio-list">
+                ${section.items.map(item => {
+                    const content = radioContent(view.provider, item);
+                    const canBrowse = tuneIn && radio.pathFor(item);
+                    return html`<li class="tunein-item at-radio-item">
+                        <${StationDescription} item=${item} />
+                        <div class="at-radio-toolbar">
+                            ${canBrowse && html`<button type="button" disabled=${view.loading}
+                                onClick=${() => radio.open(item)}>Open category</button>`}
+                            ${content ? html`<button type="button"
+                                aria-label=${'Play ' + item.name + ' on ' + device.name}
+                                disabled=${Boolean(reason) || view.loading || radio.busy() || transportBusy()}
+                                onClick=${() => radio.play(item, transportBusy)}>Play</button>`
+                                : !canBrowse && html`<span class="at-muted">Playback unavailable</span>`}
+                            ${content && stationActions?.(item, content)}
+                        </div>
+                    </li>`;
+                })}
+            </ul>
+            ${section.cursor && html`<button type="button" disabled=${view.loading}
+                onClick=${() => radio.loadMore(section)}>Load more</button>`}
+        </div>`)}
+    </section>`;
 }
