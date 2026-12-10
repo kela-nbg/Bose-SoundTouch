@@ -128,6 +128,97 @@ supported transport on both devices, standalone mute, common-zone leader
 dispatch, individual volume in a zone, standby, offline recovery, navigation
 and foreground resync in that window.
 
+## AT-04 overview grouping
+
+The panel below the two cards shows Separate, Grouped, or Unknown. A confirmed
+leader has an accent border and a filled diamond. A confirmed member has a
+subdued border and an outlined diamond. Screen readers get the role with the
+device name. Grouping requires a live inventory and matching zone reads for
+the two configured physical speakers. A single eligible playing speaker is
+suggested as leader. If both are eligible, choose the leader by name. Ungroup
+removes the confirmed member from the confirmed leader's zone. Detail retains
+AT-03 leader-only transport and individual volume. Transport pauses during a
+pending grouping request. Individual volume remains available under its
+existing per-device guards.
+
+Eligibility uses AT-02 now-playing and source inventory. The leader must
+already be in `PLAY_STATE`, with one unambiguous source/account entry that
+advertises `MultiroomAllowed` and an inventory that is fresh. The existing
+add handler reads the leader's current now-playing and source inventory again
+and checks its source type, optional account, and `MultiroomAllowed` before
+writing. Standby and invalid sources are rejected by the handler. Paused,
+buffering and stopped sources are excluded in the prototype. The observed
+contract is capability-based, so a source label alone cannot establish
+support. The prototype sends no source selection or playback command when
+grouping.
+
+The frontend uses the published role flags and physical speaker identities
+from `GET …/zone` on both devices, plus the raw registry identities from
+`GET …/zone/candidates`. Both reads must agree with the intended action and any
+relevant live master claim. Candidates can include unrelated speakers, but
+each configured hardware ID must have exactly one registry entry matching
+its current control address. Groups involving other speakers, stereo
+projections and contradictory or incomplete roles are unavailable.
+
+Each click runs one preflight with a five-second deadline and sends at most
+one add or targeted remove. Remove uses the existing targeted member
+endpoint because dissolving the leader's zone could also remove another
+speaker added concurrently. The existing API has no atomic comparison
+against the topology observed by the browser. The service rechecks the
+leader's role and, when removing, the named member. There is still a race
+between independent reads and writes by another controller.
+
+After a response, the browser checks both speakers up to three times, with
+a five-second limit per check and a short delay between checks. A timeout is
+shown while the original request is open, and the command guard stays in
+place until that request settles. The browser then reads back with a bounded
+check. A connection or target change invalidates pending evidence. Reload
+starts with fresh reads and sends no queued commands. There are no automatic
+mutation retries or compensating writes.
+
+### Simulated verification
+
+Run `make test-frontend` for the frontend suites or use this command for the
+individual AT-04 cases.
+
+```sh
+node --test --test-isolation=none pkg/service/soundtouchweb/frontend_test/prototypeZone.test.mjs
+```
+
+| Case | Coverage |
+| --- | --- |
+| T01 | Confirmed standalone pair and unique eligible leader |
+| T02 | Explicit choice between two eligible leaders |
+| T03 | Standby, pause, stop and buffering block grouping |
+| T04 | Unsupported, stale, conflicting and ambiguous source capability |
+| T05 | One add and bilateral confirmation |
+| T06 | Targeted removal via the displayed leader |
+| T07 | Third parties, stereo and unavailable or incomplete members |
+| T08 | Partial, contradictory and conflicting topology |
+| T09 | Missing, swapped and duplicate candidate identities |
+| T10 | External topology change before dispatch |
+| T11 | Freshness and identity loss before dispatch |
+| T12 | Playback eligibility changes before dispatch |
+| T13 | Duplicate clicks during preflight and write |
+| T14 | Rejection without retry |
+| T15 | Timeout, guard and late readback |
+| T16 | Bounded confirmation without rollback |
+| T17 | Lost reply or connection |
+| T18 | Disposal and reload without replay |
+| T19 | Shared live state, leader transport and distinct volume targets |
+| T20 | Overview placement, confirmed role markers, grouping labels, detail controls and default entry point |
+
+No real-device commands were sent during AT-04 verification. Firmware-specific
+source eligibility, member playback transitions, last-member removal,
+propagation delay and the behavior of both physical models during an external
+race still need a separately authorized two-device session. Browser checks
+on physical mobile devices are also pending.
+
+To back out the frontend change, revert the AT-04 commit. A code revert
+does not change physical zone membership. Any later device recovery requires
+a separately authorized observation of both roles and an explicit targeted
+operation against the confirmed current topology.
+
 ## AT-01 screenshots
 
 These captures document the earlier fixture-based prototype.

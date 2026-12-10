@@ -1,5 +1,6 @@
 import { api } from './api.js';
 import { connectDevices } from './deviceConnection.js';
+import { createPrototypeZone, pairTopology, pairZoneRead } from './prototypeZone.js';
 
 export const sources = [
     { id: 'library', type: 'STORED_MUSIC', name: 'Music library' },
@@ -112,11 +113,11 @@ function playback({ device, reach }) {
 // The status stream caches only master-authoritative multiroom claims.
 // An absent claim is ambiguous, so use the existing read-only zone endpoint
 // when a bound speaker has no claim and we need to establish separation.
-function zoneClaims(bound, physical) {
+function zoneClaims(bound, physical, includeUnavailable = false) {
     const ids = bound.map(({ device }) => device?.hardwareId);
     return physical.flatMap(device => {
         const zone = device.status?.zone;
-        if (device.identityPending || connectivity(device.status) !== 'online' ||
+        if ((!includeUnavailable && (device.identityPending || connectivity(device.status) !== 'online')) ||
             text(zone?.Master) !== device.hardwareId) return [];
         if (!Array.isArray(zone.Members)) return [];
         const members = new Set(zone.Members.map(member => text(member?.DeviceID)));
@@ -212,11 +213,12 @@ export function controlTargets(bound, physical, claims, reads, fresh) {
 }
 
 export function startPrototypeLiveState({
-    config, onChange, mergeDevicesSnapshot, mergeStatusUpdate, browser = window, readAPI = api,
+    config, onChange, mergeDevicesSnapshot, mergeStatusUpdate, browser = window, readAPI = api, groupingEnabled = false,
 }) {
     let inventory = {};
     let hasInventory = false;
     let commandFresh = false;
+    let liveReady = false;
     let stale = false;
     let message = 'Loading devices…';
     let stopped = false;
@@ -224,29 +226,56 @@ export function startPrototypeLiveState({
     let zoneKey;
     let zoneReads = [];
     let controls = [];
+    let groupingGeneration = 0;
+    let zoneGeneration = 0;
+    let groupingContext = { targets: [] };
+    const grouping = createPrototypeZone({
+        api: readAPI,
+        getContext: () => groupingContext,
+        onChange: () => publish(),
+        refresh() {
+            zoneKey = undefined;
+            publish();
+        },
+        acceptReads(replies) {
+            const reads = zoneReads = [];
+            replies?.forEach((response, index) => {
+                if (response?.success === true) {
+                    const target = groupingContext.targets[index];
+                    reads[index] = {
+                        membership: zoneRead(response.data, target.hardwareId),
+                        data: response.data,
+                    };
+                }
+            });
+            publish();
+        },
+    });
     const blockedTransport = new Set();
 
     function publish() {
         const physical = physicalDevices(inventory);
         const bound = bindDevices(config, physical, hasInventory, stale);
         const claims = zoneClaims(bound, physical);
+        const groupingClaims = groupingEnabled ? zoneClaims(bound, physical, true) : claims;
         const key = bound.every(({ reach }) => reach === 'Online') ? JSON.stringify([
             bound.map(({ device }) => [device.hardwareId, device.controlId, device.status?.epoch]),
-            claims,
+            claims, groupingClaims,
         ]) : null;
 
         if (zoneKey !== key) {
             zoneKey = key;
+            ++zoneGeneration;
             blockedTransport.clear();
             // Each context owns its reads, including when a previous key
             // recurs during a join/leave sequence.
             const reads = zoneReads = [];
             if (key) bound.forEach(async ({ device }, index) => {
-                if (claims.some(({ members }) => members.includes(device.hardwareId))) return;
+                if (!groupingEnabled && claims.some(({ members }) => members.includes(device.hardwareId))) return;
                 try {
                     const response = await readAPI.zone(encodeURIComponent(device.controlId));
                     if (stopped || zoneReads !== reads || response?.success !== true) return;
-                    reads[index] = zoneRead(response.data, device.hardwareId);
+                    reads[index] = { membership: zoneRead(response.data, device.hardwareId), data: response.data };
                     publish();
                 } catch {
                     // Without zone evidence the relationship stays unknown.
@@ -254,15 +283,28 @@ export function startPrototypeLiveState({
             });
         }
 
-        controls = controlTargets(bound, physical, claims, zoneReads,
+        const memberships = zoneReads.map(read => read?.membership);
+        controls = controlTargets(bound, physical, claims, memberships,
             commandFresh && !stale && browser.document.visibilityState !== 'hidden')
             .map(control => blockedTransport.has(control.transport?.identity)
                 ? { ...control, transport: null } : control);
+        const targets = controls.map(({ target }) =>
+            liveReady && Number.isSafeInteger(target?.status.revision) ? target : null);
+        const topology = groupingEnabled && targets.every(Boolean)
+            ? pairTopology(targets, groupingClaims, targets.map((_, index) =>
+                pairZoneRead(zoneReads[index]?.data, targets, index))) : undefined;
+        if (targets.some((target, index) => target?.identity !== groupingContext.targets[index]?.identity)) {
+            ++groupingGeneration;
+        }
+        groupingContext = { targets, topology, generation: groupingGeneration, zoneGeneration };
+        const groupingState = grouping.state();
+        if (groupingState.busy) controls = controls.map(control => ({ ...control, transport: null }));
         onChange({
+            grouping: groupingState,
             devices: bound.map(binding => ({
                 ...binding.card, reach: binding.reach, playback: playback(binding),
             })),
-            zone: zoneState(bound, physical, claims, zoneReads),
+            zone: zoneState(bound, physical, claims, memberships),
             message,
         }, controls);
     }
@@ -309,6 +351,8 @@ export function startPrototypeLiveState({
     const disconnect = connectDevices({
         onMessage(msg) {
             if (msg.type === 'devices' && isRecord(msg.data)) {
+                if (!liveReady && groupingEnabled) zoneKey = undefined;
+                liveReady = true;
                 acceptSnapshot(msg.data);
             } else if (msg.type === 'status_update' && typeof msg.deviceId === 'string' && isRecord(msg.data)) {
                 const next = mergeStatusUpdate(inventory, msg.deviceId, msg.data);
@@ -323,6 +367,7 @@ export function startPrototypeLiveState({
             }
         },
         onClose() {
+            liveReady = false;
             ++snapshotGeneration;
             commandFresh = false;
             stale = hasInventory;
@@ -383,7 +428,8 @@ export function startPrototypeLiveState({
 
     return Object.assign(() => {
         stopped = true;
+        grouping.stop();
         browser.document.removeEventListener('visibilitychange', onVisibilityChange);
         disconnect();
-    }, { acceptReadback, verifyTransport });
+    }, { acceptReadback, verifyTransport, runGrouping: grouping.run });
 }

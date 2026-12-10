@@ -17,6 +17,7 @@ let devices = cards.map(card => ({
 }));
 let inventoryMessage = 'Loading devices…';
 let zone = { label: 'Multiroom · Unknown' };
+let grouping = { actions: [] };
 
 const playLabels = {
     PLAY_STATE: 'Playing', PAUSE_STATE: 'Paused', STOP_STATE: 'Stopped',
@@ -125,14 +126,44 @@ function Controls({ device, transports }) {
     </div>`;
 }
 
+function Grouping() {
+    const { topology, actions, busy, message } = grouping;
+    return html`<section class="at-panel at-grouping" aria-label="Multiroom grouping">
+        <p role="status">${topology === undefined ? 'Multiroom · Unknown'
+            : topology === null ? 'Multiroom · Separate' : 'Multiroom · Grouped'}</p>
+        ${actions.length === 2 && html`<p id="at-choose-leader">Choose a leader</p>`}
+        <div class="at-group-actions" role="group" aria-label="Grouping actions"
+            aria-labelledby=${actions.length === 2 ? 'at-choose-leader' : undefined}
+            aria-busy=${Boolean(busy)}>
+            ${actions.map(({ leader, key, remove }) => html`<button key=${key} type="button"
+                aria-label=${remove ? 'Ungroup devices' : `Group with ${cards[leader].name} as leader`}
+                onClick=${() => stopLiveState?.runGrouping(key)}>
+                ${remove ? 'Ungroup' : cards[leader].name}
+            </button>`)}
+        </div>
+        <p class="at-control-status" role="status">${message ||
+            (topology === null && actions.length === 1
+                ? 'Suggested leader is already playing.' : topology === null && !busy && actions.length === 0
+                    ? 'Grouping requires a speaker playing a supported source.' : '')}
+        </p>
+    </section>`;
+}
+
 function Overview() {
     return html`<h1>Devices</h1>
-        <${Multiroom} />
         <div class="at-grid">
-            ${devices.map(device => {
+            ${devices.map((device, index) => {
                 const level = confirmedVolume(device.target);
-                return html`<article class="at-panel" key=${device.id}>
-                    <div class="at-card-header"><h2>${device.name}</h2><${Reachability} device=${device} /></div>
+                const topology = grouping.topology;
+                const groupRole = topology === 0 || topology === 1
+                    ? (index === topology ? 'leader' : 'member') : undefined;
+                return html`<article class="at-panel at-device-card" data-group-role=${groupRole} key=${device.id}>
+                    <div class="at-card-header">
+                        <h2>${device.name}${groupRole && html`
+                            <span class="at-group-marker" aria-hidden="true">${groupRole === 'leader' ? '◆' : '◇'}</span>
+                            <span class="at-group-role"> · Multiroom ${groupRole}</span>`}</h2>
+                        <${Reachability} device=${device} />
+                    </div>
                     <${Playback} device=${device} />
                     <p class="at-volume">Confirmed volume · ${level === null ? 'Unavailable' : `${level}%`}</p>
                     <a class="at-row" href=${devicePath(device.id)} aria-label=${'Device details for ' + device.name}>
@@ -140,7 +171,8 @@ function Overview() {
                     </a>
                 </article>`;
             })}
-        </div>`;
+        </div>
+        <${Grouping} />`;
 }
 
 function Detail({ device, transports }) {
@@ -225,10 +257,12 @@ function start() {
         config: readPrototypeConfig(window),
         mergeDevicesSnapshot,
         mergeStatusUpdate,
+        groupingEnabled: true,
         onChange(next, controls) {
             devices = next.devices.map((card, index) => ({ ...card, ...controls[index] }));
             Object.values(volumes).forEach(volume => volume.sync());
             zone = next.zone;
+            grouping = next.grouping;
             inventoryMessage = next.message;
             showRoute();
         },
