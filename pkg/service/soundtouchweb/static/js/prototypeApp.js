@@ -2,7 +2,7 @@ import { h, render } from 'preact';
 import htm from 'htm';
 import { SourceIcon } from './sourceIcons.js';
 import { mergeDevicesSnapshot, mergeStatusUpdate } from './app.js';
-import { devices as cards, readPrototypeConfig, sources, startPrototypeLiveState } from './prototypeData.js';
+import { artworkURL, devices as cards, readPrototypeConfig, sources, startPrototypeLiveState } from './prototypeData.js';
 import { sourceLabel } from './sourceLabels.js';
 import { devicePath, resolveRoute, sourcePath } from './prototypeNavigation.mjs';
 
@@ -18,6 +18,7 @@ let devices = cards.map(card => ({
 let inventoryMessage = 'Loading devices…';
 let zone = { label: 'Multiroom · Unknown' };
 let grouping = { actions: [] };
+let detail;
 
 const playLabels = {
     PLAY_STATE: 'Playing', PAUSE_STATE: 'Paused', STOP_STATE: 'Stopped',
@@ -149,6 +150,56 @@ function Grouping() {
     </section>`;
 }
 
+function PhysicalPresets({ presets }) {
+    return html`<section class="at-panel">
+        <h2>Physical presets</h2>
+        <div class="at-preset-grid" aria-busy=${Boolean(presets.busy)}>
+            ${presets.slots.map(({ id, state, item, active }) => {
+                const art = item && artworkURL({ ContentItem: item });
+                const title = typeof item?.ItemName === 'string' ? item.ItemName : '';
+                const source = typeof item?.Source === 'string' && item.Source ? sourceLabel(item.Source) : '';
+                return html`<button key=${id} type="button" class="at-preset"
+                    aria-current=${active ? 'true' : undefined}
+                    disabled=${state !== 'Ready' || Boolean(presets.reason) || presets.busy}
+                    onClick=${() => stopLiveState?.selectPreset(id, item)}>
+                    <span class="at-muted">Preset ${id}</span>
+                    <span class="at-preset-media" aria-hidden="true">
+                        ${art ? html`<img class="at-preset-art" src=${art} alt="" referrerpolicy="no-referrer" />`
+                            : source && html`<${SourceIcon} source=${item.Source} className="at-icon" />`}
+                    </span>
+                    <strong class="at-preset-text" title=${title || undefined}>${title}</strong>
+                    <span class="at-preset-text" title=${source || undefined}>${source}</span>
+                    <span class="at-preset-text">${state !== 'Ready' && state}</span>
+                    <span class="at-preset-active">${active && 'Active'}</span>
+                </button>`;
+            })}
+        </div>
+        ${presets.reason && html`<p class="at-muted">${presets.reason}</p>`}
+        <p class="at-control-status" role="status">${presets.message}</p>
+    </section>`;
+}
+
+function MusicSources({ device, items }) {
+    return html`<section class="at-panel">
+        <h2>Music sources</h2>
+        ${!items ? html`<p class="at-muted">Source availability unknown.</p>` :
+            items.length === 0 ? html`<p class="at-muted">No sources reported.</p>` :
+                items.map(({ key, type, name, available, route, active }) => {
+                    const title = html`<${SourceIcon} source=${type} className="at-icon" />
+                        <span>${name || sourceLabel(type)}</span>
+                        ${active && html`<span>Active</span>`}`;
+                    return available && route
+                        ? html`<a class="at-row at-source-row" key=${key} href=${sourcePath(device.id, route.id)}>
+                            ${title}<span aria-hidden="true">→</span>
+                        </a>`
+                        : html`<div class="at-row at-source-row" key=${key}>${title}
+                            ${!available && html`<span class="at-muted">Unavailable</span>`}
+                            ${!route && html`<span class="at-muted">Not integrated</span>`}
+                        </div>`;
+                })}
+    </section>`;
+}
+
 function Overview() {
     return html`<h1>Devices</h1>
         <div class="at-grid">
@@ -176,25 +227,19 @@ function Overview() {
 }
 
 function Detail({ device, transports }) {
+    const content = detail?.cardId === device.id ? detail : null;
     return html`<h1>${device.name}</h1>
         <p class="at-device-status"><${Reachability} device=${device} /></p>
         <${Multiroom} />
+        <p class="at-context">Zone role · ${content?.role || 'Unknown'}</p>
         <div class="at-grid">
             <section class="at-panel">
                 <h2>Playback</h2>
                 <${Playback} device=${device} />
                 <${Controls} device=${device} transports=${transports} />
             </section>
-            <section class="at-panel">
-                <h2>Presets</h2>
-                <p class="at-muted">Presets placeholder</p>
-            </section>
-            <section class="at-panel">
-                <h2>Music sources</h2>
-                ${sources.map(source => html`<a class="at-row" key=${source.id} href=${sourcePath(device.id, source.id)}>
-                    <${SourceIcon} source=${source.type} className="at-icon" />${source.name}<span aria-hidden="true">→</span>
-                </a>`)}
-            </section>
+            ${content && html`<${PhysicalPresets} presets=${content.presets} />`}
+            <${MusicSources} device=${device} items=${content?.sources} />
         </div>`;
 }
 
@@ -238,9 +283,14 @@ function showRoute() {
 }
 
 document.body.classList.add('at-prototype');
+function detailId() {
+    const route = resolveRoute(location.hash, cards, sources);
+    return route.level === 1 ? route.device.id : null;
+}
+
 function onRouteChange() {
     Object.values(volumes).forEach(volume => volume.cancel());
-    showRoute();
+    stopLiveState?.refreshDetail();
     document.getElementById('at-page').focus();
     window.scrollTo(0, 0);
 }
@@ -258,11 +308,13 @@ function start() {
         mergeDevicesSnapshot,
         mergeStatusUpdate,
         groupingEnabled: true,
+        detailId,
         onChange(next, controls) {
             devices = next.devices.map((card, index) => ({ ...card, ...controls[index] }));
             Object.values(volumes).forEach(volume => volume.sync());
             zone = next.zone;
             grouping = next.grouping;
+            detail = next.detail;
             inventoryMessage = next.message;
             showRoute();
         },

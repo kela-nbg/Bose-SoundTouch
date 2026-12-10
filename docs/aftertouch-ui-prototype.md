@@ -3,8 +3,9 @@
 Open `/app/?ui=prototype` on an isolated AfterTouch service. The overview
 always shows **SoundTouch 10** and **SoundTouch Wireless Link**. Device details
 and source pages use those same cards and follow their live state. The card
-links, back links and browser history use stable routes. Presets and source
-pages remain previews.
+links, back links and browser history use stable routes. Device details show
+the physical presets and advertised sources for the selected speaker. Source
+pages remain read-only previews.
 
 ## Isolated runtime configuration
 
@@ -83,7 +84,7 @@ holding its place in the device's request order. The direct volume API can
 return a failure without an HTTP classification, so the prototype checks
 readback and reports uncertainty when it cannot verify the result. Commands
 have no automatic write retries and live only in memory. Navigation discards
-an unfinished drag. Presets and source pages remain previews.
+an unfinished drag. See AT-05 below for physical presets and source previews.
 
 ## Local verification and handoff
 
@@ -226,3 +227,71 @@ These captures document the earlier fixture-based prototype.
 ![AT-01 prototype overview at mobile viewport](screenshots/aftertouch-ui-mobile.png)
 
 ![AT-01 prototype overview at desktop viewport](screenshots/aftertouch-ui-desktop.png)
+
+## AT-05 physical presets and music sources
+
+The device detail shows the zone role and physical slots 1–6 in a three-column
+grid of equal-size buttons. Each button reserves space for artwork or a source
+icon, title, source, availability and the active label. Long titles and source
+labels are visually truncated while their full text remains accessible.
+A successful checked bank read can establish that a slot is empty.
+Unavailable covers failed reads and occupied slots without a matching ready
+source. Unknown covers loading, stale or uncertain device state, and
+unverified source availability. An active marker requires a unique match
+between the bank and live now-playing by source, account and content
+location. Only that confirmed slot receives the persistent accent, visible
+**Active** label and accessible current-state marker. Unknown slots and
+duplicate matches have no marker. Source-only items may be selected when their source is verified,
+but their playback can remain unverified.
+
+An explicit slot click re-reads `GET /presets` with the physical hardware ID
+and connection epoch headers, checks the slot and ready source again, and
+re-reads zone membership before sending one checked `PRESET_n` key request
+to that speaker. Selection requires evidence that the speaker is standalone.
+Both the leader and member of a verified zone have disabled preset buttons
+because preserving the group during preset playback has yet to be verified.
+Confirmation uses newer now-playing evidence and at most one now-playing
+readback. A slow write holds the selection guard until it settles. A refusal,
+timeout, connection loss, or navigation never triggers automatic replay.
+
+Sources come from the selected device's advertised inventory on the shared
+live connection. A ready library, RadioBrowser, or Bluetooth row opens the
+existing preview with a back link to the same device. Other advertised
+sources show their availability and have a **Not integrated** label. Opening a
+preview sends no device command. The physical bank is read on detail entry or
+fresh target acquisition and again on selection, with no background polling.
+A failed bank read leaves the source list independent. Responses from a
+previous route or device connection are discarded.
+
+### Local simulation
+
+Run the new AT-05 block, then the existing AT-02–04 and route regression block.
+
+```sh
+node --test --test-isolation=none pkg/service/soundtouchweb/frontend_test/prototypeContent.test.mjs
+node --test --test-isolation=none pkg/service/soundtouchweb/frontend_test/prototype{Navigation,LiveState,Controls,Zone}.test.mjs
+```
+
+| Cases | Simulated evidence |
+| --- | --- |
+| T01–T04 | Six numbered slots, empty firmware placeholders, invalid or duplicate banks, and unique active content |
+| T05–T07 | Per-device source inventory, source and account activity, and device-preserving preview navigation |
+| T08–T10 | Checked identity and epoch headers, reversed response order, isolated error, and newer live bank precedence |
+| T11–T12 | Explicit selection, duplicate click suppression, one physical key, and newer readback |
+| T13–T15 | Invalid or changed slot, contradictory zone, and target loss before dispatch |
+| T16–T17 | Stale source and group leader/member selection disabled |
+| T18 | Refusal, timeout, lost response, wrong identity or epoch, and navigation during readback without replay |
+| T19 | Detail-only role and panels, three-column layout, and source links with no mutation handler |
+| Review | Fixed tile tracks, ellipsis with full title text, separate focus and disabled styles, and active-marker checks for unique, unknown, duplicate and pending states |
+
+Local verification used synthetic inventory, socket events, zone and bank
+replies, and mocked key requests. Actual hardware, browser rendering, firmware
+source and preset payloads, and zone preservation during activation were outside
+this verification. A separate authorization is required before issuing a
+device command during a live check. Read-only verification can compare source
+and slot data for both speakers and check what the detail shows while
+switching routes and reconnecting.
+
+To roll back AT-05, revert its single commit. The change has no persisted data
+or migration to reverse. Removing `ui=prototype` from the URL opens the default
+player.

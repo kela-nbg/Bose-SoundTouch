@@ -1,5 +1,6 @@
 import { api } from './api.js';
 import { connectDevices } from './deviceConnection.js';
+import { createPrototypeContent, detailSources } from './prototypeContent.js';
 import { createPrototypeZone, pairTopology, pairZoneRead } from './prototypeZone.js';
 
 export const sources = [
@@ -75,7 +76,7 @@ function bindDevices(config, physical, hasInventory, stale) {
     });
 }
 
-function artworkURL(now) {
+export function artworkURL(now) {
     for (const candidate of [now.Art?.URL, now.ContentItem?.ContainerArt]) {
         const url = text(candidate);
         if (/^(https?:\/\/|\/(?![\/\\]))/i.test(url)) return url;
@@ -213,7 +214,8 @@ export function controlTargets(bound, physical, claims, reads, fresh) {
 }
 
 export function startPrototypeLiveState({
-    config, onChange, mergeDevicesSnapshot, mergeStatusUpdate, browser = window, readAPI = api, groupingEnabled = false,
+    config, onChange, mergeDevicesSnapshot, mergeStatusUpdate, browser = window, readAPI = api,
+    groupingEnabled = false, detailId = () => null,
 }) {
     let inventory = {};
     let hasInventory = false;
@@ -252,6 +254,10 @@ export function startPrototypeLiveState({
         },
     });
     const blockedTransport = new Set();
+    const content = createPrototypeContent({
+        api: readAPI, acceptReadback, verifyTransport, detailId,
+        onChange: () => { if (!stopped) publish(); },
+    });
 
     function publish() {
         const physical = physicalDevices(inventory);
@@ -299,7 +305,24 @@ export function startPrototypeLiveState({
         groupingContext = { targets, topology, generation: groupingGeneration, zoneGeneration };
         const groupingState = grouping.state();
         if (groupingState.busy) controls = controls.map(control => ({ ...control, transport: null }));
+        const selected = detailId();
+        const index = devices.findIndex(card => card.id === selected);
+        const binding = bound[index];
+        const control = controls[index];
+        const target = liveReady && control?.target;
+        const status = binding?.reach === 'Online' && liveReady && commandFresh && binding.device.status;
+        const sourceIdentity = status?.sources?.DeviceID;
+        const sourceStatus = sourceIdentity && sourceIdentity !== binding.device.hardwareId ? null : status;
+        content.sync(binding && { ...control, target, cardId: binding.card.id, reach: binding.reach });
+        const route = target && control.transport;
+        const role = topology === 0 || topology === 1 ? (index === topology ? 'Leader' : 'Member')
+            : route?.group ? (route.cardId === selected ? 'Leader' : 'Member')
+                : route ? 'Standalone' : 'Unknown';
         onChange({
+            detail: binding && {
+                cardId: binding.card.id, role, presets: content.state(),
+                sources: detailSources(sourceStatus, sources),
+            },
             grouping: groupingState,
             devices: bound.map(binding => ({
                 ...binding.card, reach: binding.reach, playback: playback(binding),
@@ -428,8 +451,12 @@ export function startPrototypeLiveState({
 
     return Object.assign(() => {
         stopped = true;
+        content.sync(null);
         grouping.stop();
         browser.document.removeEventListener('visibilitychange', onVisibilityChange);
         disconnect();
-    }, { acceptReadback, verifyTransport, runGrouping: grouping.run });
+    }, {
+        acceptReadback, verifyTransport, runGrouping: grouping.run,
+        refreshDetail: publish, selectPreset: content.select,
+    });
 }

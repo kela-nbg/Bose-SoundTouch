@@ -284,3 +284,70 @@ main.at-shell:focus { outline: none; }
 .at-grouping .at-control-status:not(:empty) {
     margin-top: .5rem;
 }
+
+.at-preset-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: .5rem;
+}
+
+.at-preset {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 1.25em 3rem repeat(4, 1.25em);
+    min-width: 0;
+    gap: .25rem;
+    min-height: 44px;
+    padding: .5rem;
+    color: inherit;
+    background: #24353e;
+    border: 1px solid var(--at-line);
+    border-radius: .4rem;
+    font: inherit;
+    line-height: 1.25;
+    text-align: start;
+}
+
+.at-preset-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.at-preset:disabled {
+    color: var(--at-muted);
+    background: #182128;
+}
+
+.at-preset[aria-current="true"] {
+    box-shadow: inset 0 0 0 2px var(--at-accent);
+}
+
+.at-preset-active {
+    color: var(--at-accent);
+}
+
+.at-preset-media {
+    display: grid;
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+    place-items: center start;
+    width: 3rem;
+    max-width: 100%;
+}
+
+.at-preset-art {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    border-radius: .25rem;
+}
+
+.at-preset:focus-visible {
+    outline: 2px solid var(--at-accent);
+    outline-offset: 2px;
+}
+
+.at-source-row {
+    flex-wrap: wrap;
+    overflow-wrap: anywhere;
+}
