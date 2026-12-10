@@ -34,7 +34,10 @@ function physicalDevices(inventory) {
     return Object.entries(inventory).flatMap(([controlId, view]) => {
         const hardwareId = text(view?.info?.device_id);
         const physical = { hardwareId, controlId, name: text(view?.info?.name),
-            status: view?.status, identityPending: view?.volumeIdentityPending };
+            status: view?.status, identityPending: view?.volumeIdentityPending,
+            direct: !view?.stereoPair && !view?.status?.group?.ID &&
+                !view?.status?.group?.MasterDeviceID && !view?.status?.group?.Roles?.Roles?.length && !view?.settingsIdentityPending &&
+                !(view?.settingsTargets || []).some(target => target.controlId !== controlId) };
         // The inventory folds stereo peers into the logical speaker. The
         // physical target projection still carries each peer's own status.
         const peers = (view?.settingsTargets || []).filter(target =>
@@ -115,7 +118,8 @@ function zoneClaims(bound, physical) {
         const zone = device.status?.zone;
         if (device.identityPending || connectivity(device.status) !== 'online' ||
             text(zone?.Master) !== device.hardwareId) return [];
-        const members = new Set((zone.Members || []).map(member => text(member?.DeviceID)));
+        if (!Array.isArray(zone.Members)) return [];
+        const members = new Set(zone.Members.map(member => text(member?.DeviceID)));
         members.delete('');
         members.add(device.hardwareId);
         return members.size > 1 && ids.some(id => members.has(id))
@@ -126,12 +130,14 @@ function zoneClaims(bound, physical) {
 function zoneRead(data, hardwareId) {
     if (!isRecord(data) || !Array.isArray(data.members)) return undefined;
     const leader = text(data.masterHwId);
-    const members = new Set(data.members.flatMap(member => member?.deviceIds || []).map(text));
+    if (data.members.some(member => !Array.isArray(member?.deviceIds) ||
+        member.deviceIds.some(id => !text(id)))) return undefined;
+    const members = new Set(data.members.flatMap(member => member.deviceIds).map(text));
     members.delete('');
     if (data.isStandalone === true && !data.isMaster && !data.isSlave && members.size === 0 &&
         (!leader || leader === hardwareId)) return { leader: null };
-    if (leader && ((data.isMaster === true && leader === hardwareId && members.size > 0) ||
-        (data.isSlave === true && leader !== hardwareId && members.has(hardwareId)))) {
+    if (leader && ((data.isMaster === true && !data.isSlave && !data.isStandalone && leader === hardwareId && members.size > 0) ||
+        (data.isSlave === true && !data.isMaster && !data.isStandalone && leader !== hardwareId && members.has(hardwareId)))) {
         members.add(leader);
         return { leader, members: [...members], name: text(data.masterName) };
     }
@@ -160,17 +166,65 @@ function zoneState(bound, physical, claims, reads) {
     return { label: 'Multiroom · Separate' };
 }
 
+// A displayable zone can still be unsafe to control, for example when it
+// names a leader outside the two configured cards or has contradictory reads.
+export function controlTargets(bound, physical, claims, reads, fresh) {
+    const targets = bound.map(({ device, reach }) => {
+        if (!fresh || reach !== 'Online' || !device.direct ||
+            !Number.isSafeInteger(device.status?.epoch) ||
+            physical.filter(candidate => candidate.controlId === device.controlId ||
+                candidate.hardwareId === device.hardwareId).length !== 1) return null;
+        const { hardwareId, controlId, status } = device;
+        if ([status.volume?.DeviceID, status.nowPlaying?.DeviceID]
+            .some(id => id && id !== hardwareId)) return null;
+        return {
+            hardwareId, id: encodeURIComponent(controlId), status,
+            identity: JSON.stringify([hardwareId, controlId, status.epoch]),
+        };
+    });
+    const memberships = bound.map(({ device }, index) => {
+        const matches = claims.filter(({ members }) => members.includes(device?.hardwareId));
+        return matches.length === 1 ? matches[0] : matches.length === 0 ? reads[index] : null;
+    });
+    return targets.map((target, index) => {
+        const membership = memberships[index];
+        const other = memberships[1 - index];
+        let transport = null;
+        if (target && other && membership?.leader === null &&
+            !other.members?.includes(target.hardwareId)) {
+            transport = { cardId: bound[index].card.id, identity: target.identity };
+        } else if (target && targets.every(Boolean) && membership?.leader &&
+            other?.leader === membership.leader &&
+            membership.members.length === other.members.length &&
+            membership.members.every(id => other.members.includes(id))) {
+            const leaderIndex = targets.findIndex(candidate => candidate.hardwareId === membership.leader);
+            if (leaderIndex !== -1) {
+                transport = {
+                    cardId: bound[leaderIndex].card.id,
+                    identity: JSON.stringify([targets.map(candidate => candidate.identity), [...membership.members].sort()]),
+                    group: true,
+                    members: [...membership.members].sort(),
+                };
+            }
+        }
+        return { target, transport };
+    });
+}
+
 export function startPrototypeLiveState({
     config, onChange, mergeDevicesSnapshot, mergeStatusUpdate, browser = window, readAPI = api,
 }) {
     let inventory = {};
     let hasInventory = false;
+    let commandFresh = false;
     let stale = false;
     let message = 'Loading devices…';
     let stopped = false;
     let snapshotGeneration = 0;
     let zoneKey;
     let zoneReads = [];
+    let controls = [];
+    const blockedTransport = new Set();
 
     function publish() {
         const physical = physicalDevices(inventory);
@@ -183,6 +237,7 @@ export function startPrototypeLiveState({
 
         if (zoneKey !== key) {
             zoneKey = key;
+            blockedTransport.clear();
             // Each context owns its reads, including when a previous key
             // recurs during a join/leave sequence.
             const reads = zoneReads = [];
@@ -199,13 +254,17 @@ export function startPrototypeLiveState({
             });
         }
 
+        controls = controlTargets(bound, physical, claims, zoneReads,
+            commandFresh && !stale && browser.document.visibilityState !== 'hidden')
+            .map(control => blockedTransport.has(control.transport?.identity)
+                ? { ...control, transport: null } : control);
         onChange({
             devices: bound.map(binding => ({
                 ...binding.card, reach: binding.reach, playback: playback(binding),
             })),
             zone: zoneState(bound, physical, claims, zoneReads),
             message,
-        });
+        }, controls);
     }
 
     function acceptSnapshot(data) {
@@ -213,6 +272,8 @@ export function startPrototypeLiveState({
         inventory = mergeDevicesSnapshot(inventory, data);
         hasInventory = true;
         stale = false;
+        commandFresh = true;
+        blockedTransport.clear();
         message = '';
         publish();
     }
@@ -226,6 +287,7 @@ export function startPrototypeLiveState({
             acceptSnapshot(response.data);
         } catch {
             if (stopped || generation !== snapshotGeneration) return;
+            commandFresh = false;
             stale = hasInventory;
             message = 'Device API unavailable.';
             publish();
@@ -233,10 +295,14 @@ export function startPrototypeLiveState({
     }
 
     function onVisibilityChange() {
-        if (browser.document.visibilityState !== 'visible') return;
-        zoneKey = undefined;
-        publish();
-        resync();
+        commandFresh = false;
+        if (browser.document.visibilityState === 'visible') {
+            zoneKey = undefined;
+            publish();
+            resync();
+        } else {
+            publish();
+        }
     }
 
     publish();
@@ -258,6 +324,7 @@ export function startPrototypeLiveState({
         },
         onClose() {
             ++snapshotGeneration;
+            commandFresh = false;
             stale = hasInventory;
             message = 'Live connection unavailable. Reconnecting…';
             publish();
@@ -266,9 +333,57 @@ export function startPrototypeLiveState({
 
     browser.document.addEventListener('visibilitychange', onVisibilityChange);
     resync();
-    return () => {
+    function acceptReadback(id, status, info) {
+        const device = Object.entries(inventory).find(([controlId]) => encodeURIComponent(controlId) === id);
+        if (stopped || !commandFresh || stale || !device || !info?.device_id ||
+            device[1].info?.device_id !== info.device_id || device[1].status?.epoch !== status?.epoch) return;
+        const next = mergeStatusUpdate(inventory, device[0], status);
+        if (next === inventory) return;
+        ++snapshotGeneration;
+        inventory = next;
+        publish();
+    }
+
+    // Zone reads used for display can outlive a change on an unregistered
+    // master. Recheck the affected speakers before an explicit transport click.
+    async function verifyTransport(originId, expected) {
+        const index = devices.findIndex(card => card.id === originId);
+        if (stopped || controls[index]?.transport?.identity !== expected.identity) return false;
+        const targets = expected.group ? controls.map(({ target }) => target) : [controls[index].target];
+        const leader = controls[devices.findIndex(card => card.id === expected.cardId)].target;
+        let timer;
+        try {
+            const replies = await Promise.race([
+                Promise.all(targets.map(target => readAPI.zone(target.id))),
+                new Promise(resolve => { timer = setTimeout(resolve, 5000); }),
+            ]);
+            if (stopped || controls[index]?.transport?.identity !== expected.identity) return false;
+            const verified = Boolean(replies?.every((response, i) => {
+                const read = response?.success === true && zoneRead(response.data, targets[i].hardwareId);
+                if (!expected.group) return read?.leader === null;
+                return read?.leader === leader.hardwareId &&
+                    read.members.length === expected.members.length &&
+                    expected.members.every(id => read.members.includes(id));
+            }));
+            if (!verified) {
+                blockedTransport.add(expected.identity);
+                publish();
+            }
+            return verified;
+        } catch {
+            if (!stopped && controls[index]?.transport?.identity === expected.identity) {
+                blockedTransport.add(expected.identity);
+                publish();
+            }
+            return false;
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
+    return Object.assign(() => {
         stopped = true;
         browser.document.removeEventListener('visibilitychange', onVisibilityChange);
         disconnect();
-    };
+    }, { acceptReadback, verifyTransport });
 }

@@ -38,30 +38,95 @@ Playback metadata and volume come from the speaker's status. Standby and
 missing playback have their own presentation. The multiroom line uses the
 master's live zone membership and reads the existing zone endpoint when needed
 to confirm a speaker's relationship. It shows Common zone, Separate or Unknown,
-with the reported leader name when available. Prototype routes expose no
-playback, volume, pairing or multiroom actions.
+with the reported leader name when available.
+
+## AT-03 controls
+
+The overview shows reachability, playback, confirmed individual volume and
+links to device details. Playback, mute and volume controls are available in
+device detail. Playback and mute buttons use SVG symbols with accessible
+action labels, visible keyboard focus and 44px touch targets. Command state
+stays in memory across navigation. Controls require a fresh, unique,
+online, directly addressable device. Stereo projections and pending identities
+disable control. In a common zone, both device details share one pending
+guard and send transport to the verified leader. Each detail indicates that
+playback affects the whole zone. Transport requires confirmed standalone or common-zone
+membership, rechecked through the existing zone endpoint before dispatch.
+Unknown or conflicting topology and leaders outside the configured cards
+disable transport. Muting requires a confirmed standalone speaker and a
+boolean live mute field with a valid volume reading.
+
+| Live source | Play / Pause | Stop | Previous / Next |
+| --- | --- | --- | --- |
+| `STORED_MUSIC`, `SPOTIFY` | Resume a paused, identified item or pause confirmed playback | Active, paused or buffering playback | Each direction needs its own live skip flag and a stable playback state |
+| `RADIO_BROWSER`, `TUNEIN`, `LOCAL_INTERNET_RADIO` | Disabled | Disabled | Disabled |
+| `BLUETOOTH`, `AUX`, `PRODUCT`, `AIRPLAY`, other or unknown input | Disabled | Disabled | Disabled |
+| Standby, missing or conflicting source | Disabled | Disabled | Disabled |
+
+The matrix uses the existing SoundTouch transport key contract and the
+repository's measured media-library and Spotify capability fields. These
+observations are from the SoundTouch 10. The prototype also requires the
+corresponding live state from the selected target. A stopped item cannot be
+resumed by this prototype because Play is limited to the currently paused
+item. Play, Pause, Stop and skips use explicit transport keys.
+[Key Controls](content/docs/reference/KEY-CONTROLS.md),
+[Player Source Behaviour](content/docs/reference/PLAYER-SOURCE-BEHAVIOUR.md),
+[Troubleshooting](content/docs/guides/TROUBLESHOOTING.md).
+
+Individual volume uses the existing direct speaker endpoint and the confirmed
+`ActualVolume` in the range 0–100. The number tracks the thumb immediately.
+A native range change commits the gesture, and the per-device scheduler
+serializes and coalesces commits. While an edit is pending, the interface
+continues to show the last confirmed value separately. Readback goes through
+the shared revision-ordered status. A slow write reports a timeout while
+holding its place in the device's request order. The direct volume API can
+return a failure without an HTTP classification, so the prototype checks
+readback and reports uncertainty when it cannot verify the result. Commands
+have no automatic write retries and live only in memory. Navigation discards
+an unfinished drag. Presets and source pages remain previews.
 
 ## Local verification and handoff
 
-The local frontend suite runs with `make test-frontend`. For individual
-prototype scenario results, run:
+Run the full frontend suite with `make test-frontend`. For per-case output and
+the default-entry regression, run:
 
 ```sh
-node --test --test-isolation=none pkg/service/soundtouchweb/frontend_test/prototypeLiveState.test.mjs
+node --test --test-isolation=none \
+  pkg/service/soundtouchweb/frontend_test/prototypeControls.test.mjs \
+  pkg/service/soundtouchweb/frontend_test/prototypeLiveState.test.mjs \
+  pkg/service/soundtouchweb/frontend_test/prototypeNavigation.test.mjs
 ```
 
-| Simulated checks | Coverage |
+| AT-03 simulated case | Coverage |
 | --- | --- |
-| T01–T04 | Fixed cards, hardware matching, session configuration, availability and shared route state |
-| T05–T09 | Initial snapshot, delayed responses, reconnect and epoch changes, foreground resync and cleanup |
-| T10–T14 | Playback metadata and volume, standby, zone changes, missing evidence and read-only API calls |
-| T15 | Default and prototype entry-point selection |
+| T01 | Fresh and unique target, unavailable states and stereo exclusion |
+| T02 | Play resumes a known paused item and Pause uses its own key |
+| T03 | Stop and independent directional skip capability by source |
+| T04 | Boolean mute readback and standalone guard |
+| T05 | Immediate draft, final change, upper bound and duplicate event |
+| T06 | Live and write results during an active drag |
+| T07 | Ordered, coalesced keyboard commits |
+| T08 | Independent device writes and the lower bound |
+| T09 | Definitive failure, resync and no retry |
+| T10 | Timeout and late confirmation |
+| T11 | Ambiguous write failure with matching readback |
+| T12 | Older or wrong-device readback |
+| T13 | Queued work and draft invalidated on target loss |
+| T14 | Verified common-zone leader and distinct individual targets |
+| T15 | Contradictory claims, membership and external leaders |
+| T16 | Shared pending guard, click verification and one leader POST across renders |
+| T17 | Live loss, foreground resync and contradictory zone readback |
+| T18 | Cancellation and disposal without submitting an unfinished gesture |
+| T19 | Read-only overview, detail SVG controls and labelled range, and the opt-in entry point |
 
-Poe verifies the normal build and the isolated preview on the existing PR #1.
-The remaining checks use both physical speakers and iOS Safari. Verify real
-playback and volume, standby, offline recovery, zone join and leave, navigation
-and foreground recovery after backgrounding. Capture current mobile and
-desktop screenshots from the isolated preview with private identifiers omitted.
+The AT-02 live-state and navigation suites still cover inventory, routes,
+reconnect, metadata, zone presentation, and default entry selection. AT-03
+verification uses simulated responses. Physical device playback and volume,
+iOS Safari touch and keyboard behaviour, mobile and desktop screenshots, and
+an isolated preview are pending a separately authorized window. Verify
+supported transport on both devices, standalone mute, common-zone leader
+dispatch, individual volume in a zone, standby, offline recovery, navigation
+and foreground resync in that window.
 
 ## AT-01 screenshots
 
