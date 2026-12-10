@@ -1,83 +1,337 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { registerHooks } from 'node:module';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
-import { loadDevices, sources } from '../static/js/prototypeData.js';
+import { readPrototypeConfig, sources, startPrototypeLiveState } from '../static/js/prototypeData.js';
 import { devicePath, resolveRoute, sourcePath } from '../static/js/prototypeNavigation.mjs';
 
-const list = '/api/control/devices';
-const online = { connectivity: 'online', epoch: 1, nowPlayingRevision: 4 };
-const speaker = status => ({ info: { name: 'Office' }, status });
-const ok = data => ({ ok: true, json: async () => ({ success: true, data }) });
+const vendors = {
+    preact: 'preact.module.js',
+    'preact/hooks': 'preact-hooks.module.js',
+    htm: 'htm.module.js',
+};
+const hooks = registerHooks({
+    resolve(specifier, context, next) {
+        const vendor = vendors[specifier];
+        return next(vendor ? new URL('../static/lib/' + vendor, import.meta.url).href : specifier, context);
+    },
+});
+globalThis.document = { getElementById: () => null };
+const { mergeDevicesSnapshot, mergeStatusUpdate } = await import('../static/js/app.js');
+delete globalThis.document;
+hooks.deregister();
 
-test('inventory and playback use GET and share the same device across routes', async () => {
-    const calls = [];
+const firstId = 'synthetic-hardware-a';
+const secondId = 'synthetic-hardware-b';
+const config = { 'soundtouch-10': firstId, 'wireless-link': secondId };
+const status = (revision, extra) => ({ epoch: 1, revision, connectivity: 'online', ...extra });
+const speaker = (id, current = status(1), name = 'Reported device') => ({
+    info: { device_id: id, name }, status: current,
+});
+const both = (first, second) => ({ 'control #1': speaker(firstId, first), other: speaker(secondId, second) });
+const ok = data => ({ success: true, data });
+const standalone = ok({ isStandalone: true, members: [] });
+const rawZone = (Master, ...members) => ({ Master, Members: members.map(DeviceID => ({ DeviceID })) });
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+function deferred() {
+    let resolve;
+    const promise = new Promise(done => { resolve = done; });
+    return { promise, resolve };
+}
+
+function harness(t, options = {}) {
+    const sockets = [];
     const snapshots = [];
-    const fetchData = async (url, options) => {
-        calls.push(url);
-        assert.equal(options.method, 'GET');
-        assert.equal(options.redirect, 'error');
-        if (url === list) {
-            return ok({
-                'speaker #1': speaker(online),
-                offline: speaker({ connectivity: 'offline', nowPlaying: { Track: 'Old track' } }),
-                unknown: {},
-            });
+    const calls = [];
+    const timers = new Map();
+    const document = new EventTarget();
+    document.visibilityState = 'visible';
+    let timerId = 0;
+    class WebSocket {
+        constructor(url) {
+            this.url = url;
+            sockets.push(this);
         }
-        return ok(speaker({
-            ...online, nowPlayingRevision: 5,
-            nowPlaying: { Source: 'RADIO_BROWSER', StationName: 'Live radio', Artist: 'Host' },
-        }));
+
+        close() { this.closed = true; }
+        send() { assert.fail('Unexpected WebSocket write'); }
+        message(msg) { this.onmessage?.({ data: JSON.stringify(msg) }); }
+        snapshot(data) { this.message({ type: 'devices', data }); }
+        delta(data, deviceId = 'control #1') { this.message({ type: 'status_update', deviceId, data }); }
+    }
+    const browser = {
+        location: { protocol: 'https:', host: 'isolated.invalid' },
+        document, WebSocket,
+        setTimeout(callback, delay) {
+            timers.set(++timerId, { callback, delay });
+            return timerId;
+        },
+        clearTimeout(id) { timers.delete(id); },
     };
-    await loadDevices(fetchData, devices => snapshots.push(devices));
-    assert.deepEqual(calls, [list, list + '/speaker%20%231/now-playing']);
-    assert.equal(snapshots[0][0].playback.title, 'Loading playback…');
-    const devices = snapshots.at(-1);
-    const [device, offline, unknown] = devices;
-    assert.deepEqual(device.playback, { title: 'Live radio', subtitle: 'Host', source: 'RADIO_BROWSER' });
-    assert.equal(offline.reach, 'Offline');
-    assert.equal(offline.playback.title, 'Device is offline');
-    assert.equal(unknown.reach, 'Status unavailable');
-    assert.equal(unknown.name, 'unknown');
-    assert.equal(resolveRoute(devicePath(device.id), devices, sources).device, device);
-    assert.equal(resolveRoute(sourcePath(device.id, 'radio'), devices, sources).device, device);
+    const stop = startPrototypeLiveState({
+        config: options.config === undefined ? config : options.config,
+        mergeDevicesSnapshot, mergeStatusUpdate, browser,
+        onChange: state => snapshots.push(state),
+        readAPI: options.useRealAPI ? undefined : {
+            devices() {
+                calls.push('devices');
+                return options.devices?.() ?? new Promise(() => {});
+            },
+            zone(id) {
+                calls.push(id);
+                return options.zone?.(id) ?? Promise.resolve(standalone);
+            },
+        },
+    });
+    t.after(stop);
+    return {
+        sockets, snapshots, calls, timers, stop,
+        get ws() { return sockets.at(-1); },
+        get state() { return snapshots.at(-1); },
+        visibility(value) {
+            document.visibilityState = value;
+            document.dispatchEvent(new Event('visibilitychange'));
+        },
+        retry() {
+            const [id, { callback, delay }] = timers.entries().next().value;
+            timers.delete(id);
+            callback();
+            return delay;
+        },
+    };
+}
+
+test('T01: two permanent named cards bind only configured hardware IDs', t => {
+    const live = harness(t);
+    const wrong = speaker('synthetic-unrelated', status(1), 'SoundTouch Wireless Link');
+    live.ws.snapshot({ ...both(), [secondId]: wrong });
+    assert.deepEqual(live.state.devices.map(({ name, reach }) => [name, reach]), [
+        ['SoundTouch 10', 'Online'], ['SoundTouch Wireless Link', 'Online'],
+    ]);
+    live.ws.snapshot({ wrong, 'new control key': speaker(firstId, status(2), 'Renamed') });
+    assert.deepEqual(live.state.devices.map(({ id, reach }) => [id, reach]), [
+        ['soundtouch-10', 'Online'], ['wireless-link', 'Missing'],
+    ]);
+    assert.doesNotMatch(JSON.stringify(live.state), /synthetic-|new control key|Renamed/);
 });
 
-test('missing, standby, stopped and failed reads suppress cached titles', async () => {
-    const scenarios = [
-        ['Standby', { Source: 'STANDBY', Track: 'Old track' }],
-        ['No track', { PlayStatus: 'STOP_STATE', Track: 'Old track' }],
-        ['No track information', undefined],
-        ['Track information unavailable', { Source: 'AUX' }],
-    ];
-    for (const [title, nowPlaying] of scenarios) {
-        let devices;
-        await loadDevices(async url => url === list
-            ? ok({ office: speaker(online) })
-            : ok(speaker({ ...online, nowPlayingRevision: 5, nowPlaying })),
-        result => { devices = result; });
-        assert.equal(devices[0].playback.title, title);
-    }
-
-    for (const [title, response] of [
-        ['Playback could not be refreshed', ok(speaker({ ...online, nowPlaying: { Track: 'Old track' } }))],
-        ['Playback request failed', { ok: false }],
-    ]) {
-        let devices;
-        await loadDevices(async url => url === list ? ok({ office: speaker(online) }) : response,
-            result => { devices = result; });
-        assert.deepEqual(devices[0].playback, { title });
-    }
+test('T02: runtime configuration is session-scoped, optional and tolerant of unavailable storage', t => {
+    assert.deepEqual(readPrototypeConfig({ sessionStorage: {
+        getItem(key) {
+            assert.equal(key, 'aftertouch.prototype.hardwareIds');
+            return JSON.stringify(config);
+        },
+    } }), config);
+    assert.equal(readPrototypeConfig({ sessionStorage: { getItem: () => '{' } }), null);
+    assert.equal(readPrototypeConfig({ get sessionStorage() { throw new Error(); } }), null);
+    const live = harness(t, { config: null });
+    live.ws.snapshot(both());
+    assert.deepEqual(live.state.devices.map(device => device.reach), ['Unconfigured', 'Unconfigured']);
 });
 
-test('empty inventory is valid and malformed or failed inventory is rejected', async () => {
-    await loadDevices(async () => ok({}), devices => assert.deepEqual(devices, []));
-    for (const response of [{ ok: false }, ok([]), ok(null), { ok: true, json: async () => { throw new Error(); } }]) {
-        await assert.rejects(loadDevices(async () => response, () => assert.fail('Unexpected state update')));
-    }
+test('T03: unknown, ambiguous, missing, stale and offline stay distinct', t => {
+    const live = harness(t);
+    assert.equal(live.state.devices[0].reach, 'Unknown');
+    live.ws.snapshot({ ...both(), duplicate: speaker(firstId) });
+    assert.equal(live.state.devices[0].reach, 'Unknown');
+    live.ws.snapshot({ 'control #1': speaker(firstId, {}) });
+    assert.equal(live.state.devices[1].reach, 'Missing');
+    live.ws.snapshot(both(status(2, { connectivity: 'offline' }), status(2, { connectivity: 'stale' })));
+    assert.deepEqual(live.state.devices.map(device => device.reach), ['Offline', 'Stale']);
 });
 
-test('the default HTML entry point loads only the default app', async () => {
+test('T04: overview, detail and source routes resolve the same current card', t => {
+    const live = harness(t);
+    live.ws.snapshot(both());
+    live.ws.delta(status(2, { nowPlaying: { Track: 'Live track' } }));
+    const { devices } = live.state;
+    const [card] = devices;
+    assert.equal(resolveRoute(devicePath(card.id), devices, sources).device, card);
+    assert.equal(resolveRoute(sourcePath(card.id, 'radio'), devices, sources).device, card);
+    assert.equal(card.playback.title, 'Live track');
+    live.ws.snapshot({});
+    assert.equal(resolveRoute(devicePath(card.id), live.state.devices, sources).device.reach, 'Missing');
+    assert.equal(live.sockets.length, 1);
+});
+
+test('T05: initial REST snapshot, malformed payload and automatic socket recovery', async t => {
+    const good = harness(t, { devices: async () => ok(both()) });
+    const bad = harness(t, { devices: async () => ok([]) });
+    await flush();
+    assert.equal(good.state.devices[0].reach, 'Online');
+    assert.match(bad.state.message, /Device API unavailable/);
+    bad.ws.onmessage({ data: '{' });
+    bad.ws.snapshot(both());
+    assert.equal(bad.state.message, '');
+    assert.equal(bad.state.devices[0].reach, 'Online');
+    assert.equal(good.ws.url, 'wss://isolated.invalid/api/control/ws');
+});
+
+test('T06: delayed HTTP inventory cannot roll back live inventory, including removal', async t => {
+    const first = deferred();
+    const live = harness(t, { devices: () => first.promise });
+    live.ws.snapshot(both(status(3), status(3)));
+    live.ws.delta(status(4, { nowPlaying: { Track: 'Latest' } }));
+    first.resolve(ok({ 'control #1': speaker(firstId, status(1)) }));
+    await flush();
+    assert.equal(live.state.devices[0].playback.title, 'Latest');
+    assert.equal(live.state.devices[1].reach, 'Online');
+    live.ws.snapshot(both(status(2), status(2)));
+    assert.equal(live.state.devices[0].playback.title, 'Latest');
+});
+
+test('T07: reconnect marks data stale, backs off and accepts a new epoch', t => {
+    const live = harness(t);
+    live.ws.snapshot(both(status(50, { nowPlaying: { Track: 'Old' } })));
+    live.ws.onclose();
+    assert.equal(live.state.devices[0].reach, 'Stale');
+    assert.equal(live.state.devices[0].playback.title, 'Playback unavailable');
+    assert.equal(live.retry(), 1000);
+    live.ws.onclose();
+    assert.equal(live.retry(), 2000);
+    live.ws.onopen();
+    live.ws.snapshot(both(status(0, { epoch: 2, nowPlaying: { Track: 'Recovered' } })));
+    assert.equal(live.state.devices[0].playback.title, 'Recovered');
+    assert.equal(live.timers.size, 0);
+});
+
+test('T08: visible resync reuses the socket and rejects an overtaken foreground read', async t => {
+    const foreground = deferred();
+    let reads = 0;
+    const live = harness(t, { devices: () => ++reads === 1 ? Promise.resolve(ok(both())) : foreground.promise });
+    await flush();
+    live.visibility('hidden');
+    assert.equal(reads, 1);
+    live.visibility('visible');
+    assert.equal(reads, 2);
+    live.ws.delta(status(3, { nowPlaying: { Track: 'New event' } }));
+    foreground.resolve(ok({}));
+    await flush();
+    assert.equal(live.state.devices[0].playback.title, 'New event');
+    assert.equal(live.state.devices[1].reach, 'Online');
+    let foregroundReads = 0;
+    const foregroundOnly = harness(t, {
+        devices: async () => ++foregroundReads === 1 ? ok(both()) : ok({}),
+    });
+    await flush();
+    foregroundOnly.visibility('visible');
+    await flush();
+    assert.equal(foregroundOnly.state.devices[0].reach, 'Missing');
+    assert.equal(foregroundOnly.sockets.length, 1);
+    assert.equal(live.sockets.length, 1);
+});
+
+test('T09: cleanup closes the socket, cancels retries and ignores in-flight work', async t => {
+    const pending = deferred();
+    const live = harness(t, { devices: () => pending.promise });
+    live.ws.onclose();
+    assert.equal(live.timers.size, 1);
+    live.stop();
+    const count = live.snapshots.length;
+    pending.resolve(ok(both()));
+    live.visibility('visible');
+    await flush();
+    assert.equal(live.snapshots.length, count);
+    assert.equal(live.timers.size, 0);
+    const active = harness(t);
+    active.stop();
+    assert.equal(active.ws.closed, true);
+    assert.equal(active.ws.onmessage, null);
+});
+
+test('T10: real metadata, artwork, source, play status and zero volume are retained', t => {
+    const live = harness(t);
+    live.ws.snapshot(both(status(2, {
+        nowPlaying: { Track: 'Song', Artist: 'Artist', Album: 'Album', StationName: 'Station',
+            Source: 'RADIO_BROWSER', PlayStatus: 'PLAY_STATE', Art: { URL: '/art/song' } },
+        volume: { ActualVolume: 0 },
+    })));
+    assert.deepEqual(live.state.devices[0].playback, {
+        title: 'Song', artist: 'Artist', album: 'Album', station: 'Station',
+        artwork: '/art/song', source: 'RADIO_BROWSER', playStatus: 'PLAY_STATE', volume: 0,
+    });
+});
+
+test('T11: standby, stopped, missing and offline data have no fake volume or cached track', t => {
+    const live = harness(t);
+    live.ws.snapshot(both());
+    assert.deepEqual(live.state.devices[0].playback, { title: 'No track information', volume: null });
+    live.ws.delta(status(2, { nowPlaying: { Source: 'STANDBY', Track: 'Cached' } }));
+    assert.equal(live.state.devices[0].playback.title, 'Standby');
+    live.ws.delta(status(3, { nowPlaying: { PlayStatus: 'STOP_STATE', Track: 'Cached' } }));
+    assert.equal(live.state.devices[0].playback.title, 'No track');
+    live.ws.delta(status(4, { connectivity: 'offline', nowPlaying: { Track: 'Cached' }, volume: { ActualVolume: 5 } }));
+    assert.deepEqual(live.state.devices[0].playback, { title: 'Device is offline' });
+});
+
+test('T12: a live master claim establishes a common zone and leader, then dissolves', async t => {
+    const live = harness(t);
+    live.ws.snapshot(both(status(1, { zone: rawZone(firstId, secondId) })));
+    assert.deepEqual(live.state.zone, { label: 'Multiroom · Common zone', leader: 'SoundTouch 10' });
+    assert.deepEqual(live.calls, ['devices']);
+    live.ws.delta(status(2));
+    assert.equal(live.state.zone.label, 'Multiroom · Unknown');
+    await flush();
+    assert.equal(live.state.zone.label, 'Multiroom · Separate');
+    assert.deepEqual(live.calls, ['devices', 'control%20%231', 'other']);
+    live.ws.snapshot(both(status(3), status(3)));
+    assert.equal(live.calls.length, 3);
+    const external = 'synthetic-external';
+    live.ws.snapshot({
+        ...both(status(4), status(4)),
+        external: speaker(external, status(1, { zone: rawZone(external, firstId, secondId) }), 'Other room'),
+    });
+    assert.deepEqual(live.state.zone, { label: 'Multiroom · Common zone', leader: 'Other room' });
+    live.ws.snapshot({
+        ...both(status(5), status(5)),
+        external: speaker(external, status(2, { zone: rawZone(external, firstId, secondId) }), external),
+    });
+    assert.equal(live.state.zone.leader, undefined);
+});
+
+test('T13: late zone responses, failed reads and stereo/Bluetooth never stand in for multiroom', async t => {
+    const pending = deferred();
+    const live = harness(t, { zone: () => pending.promise });
+    live.ws.snapshot({
+        'control #1': {
+            ...speaker(firstId, status(1, { nowPlaying: { Source: 'BLUETOOTH' }, group: { ID: 'stereo' } })),
+            settingsTargets: [{ physicalId: secondId, controlId: 'hidden', role: 'RIGHT', status: status(1) }],
+            stereoPair: { id: 'stereo' },
+        },
+    });
+    assert.equal(live.state.devices[1].reach, 'Online');
+    assert.equal(live.state.zone.label, 'Multiroom · Unknown');
+    live.ws.snapshot(both(status(2, { connectivity: 'stale' }), status(2)));
+    pending.resolve(standalone);
+    await flush();
+    assert.equal(live.state.zone.label, 'Multiroom · Unknown');
+    const failing = harness(t, { zone: async () => { throw new Error(); } });
+    failing.ws.snapshot(both());
+    await flush();
+    assert.equal(failing.state.zone.label, 'Multiroom · Unknown');
+});
+
+test('T14: the only API requests in the prototype are inventory and zone GETs', async t => {
+    const requests = [];
+    const responses = [ok(both()), standalone, standalone];
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+        requests.push([url, options.method ?? 'GET']);
+        return { json: async () => responses.shift() };
+    });
+    const live = harness(t, { useRealAPI: true });
+    await flush();
+    assert.deepEqual(requests, [
+        ['/api/control/devices', 'GET'],
+        ['/api/control/devices/control%20%231/zone', 'GET'],
+        ['/api/control/devices/other/zone', 'GET'],
+    ]);
+    assert.equal(live.state.zone.label, 'Multiroom · Separate');
+    assert.equal(live.timers.size, 0);
+});
+
+test('T15: the default HTML entry point loads only the default app', async () => {
     const html = await readFile(new URL('../static/index.html', import.meta.url), 'utf8');
     const bootstrap = html.match(/<script>\s*(var preview =[\s\S]*?)<\/script>/)[1];
     for (const [search, expected] of [

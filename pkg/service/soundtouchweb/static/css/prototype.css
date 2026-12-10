@@ -40,7 +40,7 @@ main.at-shell:focus { outline: none; }
 .at-preview h1 { font-size: clamp(1.65rem, 5vw, 2.45rem); line-height: 1.15; }
 .at-preview h2 { font-size: 1.1rem; line-height: 1.25; }
 
-.at-pairing, .at-context, .at-device-status {
+.at-context, .at-device-status {
     color: var(--at-muted);
     margin-block: .75rem;
 }
@@ -82,7 +82,7 @@ main.at-shell:focus { outline: none; }
 
 .at-status[data-reachable="true"] { color: var(--at-accent); }
 
-.at-playing, .at-source, .at-controls, .at-row {
+.at-playing, .at-source, .at-row {
     display: flex;
     align-items: center;
     gap: .55rem;
@@ -99,42 +99,19 @@ main.at-shell:focus { outline: none; }
     filter: brightness(0) invert(1);
 }
 
-.at-controls {
-    flex-wrap: wrap;
-    gap: .45rem;
+.at-artwork {
+    flex: none;
+    width: 3.75rem;
+    height: 3.75rem;
+    border-radius: .4rem;
+    object-fit: cover;
+}
+
+.at-volume {
     margin-block: .85rem .25rem;
     color: var(--at-muted);
+    font-size: .8rem;
 }
-
-.at-controls button {
-    display: grid;
-    place-items: center;
-    width: 2.55rem;
-    min-width: 2.55rem;
-    min-height: 2.55rem;
-    padding: 0;
-    color: #d7e1e6;
-    background: #222c34;
-    border: 1px solid #40505a;
-    border-radius: 50%;
-}
-
-.at-transport-icon {
-    width: 1rem;
-    height: 1rem;
-    fill: currentColor;
-}
-
-.at-controls button[aria-label="Play or pause"] {
-    color: var(--at-accent);
-    background: #263b3d;
-    border-color: #52716e;
-}
-
-.at-controls button:disabled { cursor: default; opacity: .78; }
-
-.at-controls label { font-size: .8rem; }
-.at-controls input { width: 4.5rem; }
 
 .at-row, .at-back {
     min-height: 44px;

@@ -18,6 +18,7 @@ import { Announcements } from './components/Announcements.js';
 import { ContentPlaybackCommand } from './components/ContentPlaybackCommand.js';
 import { MemberSettings } from './components/MemberSettings.js';
 import { api } from './api.js';
+import { connectDevices } from './deviceConnection.js';
 import { isSoundTouch10StereoPair } from './stereoPresentation.mjs';
 import { previousDetailTarget } from './devicePresentation.js';
 import { removeDeviceAndRefresh } from './deviceRemoval.js';
@@ -37,10 +38,6 @@ import {
 import { zoneTopologyFingerprint } from './zonePresentation.mjs';
 
 const html = htm.bind(h);
-
-// Reconnect backoff for the status socket, doubling from base to max.
-const RECONNECT_BASE_MS = 1000;
-const RECONNECT_MAX_MS = 15000;
 
 function statusRevision(status) {
     const revision = status?.revision;
@@ -706,14 +703,7 @@ function App() {
             })
             .catch(err => console.error('Failed to fetch version:', err));
 
-        const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
-        let socket = null;
-        let reconnectTimer;
-        let backoff = RECONNECT_BASE_MS;
-        let closed = false;
-
-        const handleMessage = (event) => {
-            const msg = JSON.parse(event.data);
+        const handleMessage = (msg) => {
             if (msg.type === 'devices') {
                 setDevices(previous => mergeDevicesSnapshot(previous, msg.data));
             } else if (msg.type === 'discovery_status') {
@@ -733,47 +723,14 @@ function App() {
             }
         };
 
-        // Reconnect in place rather than reloading. Reloading a page whose
-        // own document is served by the service cannot work while the service
-        // is down: it replaces a working UI with the browser's error page and
-        // loses everything the page held. Reconnecting keeps the page usable
-        // and recovers on its own when the service returns.
-        //
-        // This is safe because each status carries the epoch of the
-        // connection that produced it. A restarted service publishes
-        // revisions from 0 again, which the browser would otherwise reject
-        // forever; a newer epoch is accepted regardless of its revision, so a
-        // reconnected socket resynchronises without a reload.
-        function connect() {
-            if (closed) return;
-
-            const ws = new WebSocket(`${protocol}//${location.host}/api/control/ws`);
-            socket = ws;
-
-            ws.onopen = () => {
-                backoff = RECONNECT_BASE_MS;
+        return connectDevices({
+            onMessage: handleMessage,
+            onOpen: () => {
                 setConnection('online');
                 setRecentsRefreshToken(token => token + 1);
-            };
-
-            ws.onmessage = handleMessage;
-
-            ws.onclose = () => {
-                if (closed || socket !== ws) return;
-
-                setConnection('offline');
-                reconnectTimer = setTimeout(connect, backoff);
-                backoff = Math.min(backoff * 2, RECONNECT_MAX_MS);
-            };
-        }
-
-        connect();
-
-        return () => {
-            closed = true;
-            clearTimeout(reconnectTimer);
-            socket?.close();
-        };
+            },
+            onClose: () => setConnection('offline'),
+        });
     }, []);
 
     useEffect(() => {
@@ -1044,4 +1001,7 @@ function App() {
 }
 
 const appRoot = document.getElementById('app');
-if (appRoot) render(html`<${App} />`, appRoot);
+// The prototype imports the shared status merge functions without mounting App.
+if (appRoot && new URLSearchParams(location.search).get('ui') !== 'prototype') {
+    render(html`<${App} />`, appRoot);
+}

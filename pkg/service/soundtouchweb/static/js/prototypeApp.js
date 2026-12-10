@@ -1,13 +1,23 @@
 import { h, render } from 'preact';
 import htm from 'htm';
 import { SourceIcon } from './sourceIcons.js';
-import { loadDevices, sources } from './prototypeData.js';
+import { mergeDevicesSnapshot, mergeStatusUpdate } from './app.js';
+import { devices as cards, readPrototypeConfig, sources, startPrototypeLiveState } from './prototypeData.js';
+import { sourceLabel } from './sourceLabels.js';
 import { devicePath, resolveRoute, sourcePath } from './prototypeNavigation.mjs';
 
 const html = htm.bind(h);
 const root = document.getElementById('app');
-let devices = [];
+let devices = cards.map(card => ({
+    ...card, reach: 'Unknown', playback: { title: 'Playback unavailable' },
+}));
 let inventoryMessage = 'Loading devices…';
+let zone = { label: 'Multiroom · Unknown' };
+
+const playLabels = {
+    PLAY_STATE: 'Playing', PAUSE_STATE: 'Paused', STOP_STATE: 'Stopped',
+    BUFFERING_STATE: 'Buffering', STANDBY: 'Standby',
+};
 
 function Reachability({ device }) {
     return html`<span class="at-status" data-reachable=${device.reach === 'Online'}>
@@ -16,43 +26,33 @@ function Reachability({ device }) {
     </span>`;
 }
 
-function TransportIcon({ type }) {
-    if (type === 'previous') {
-        return html`<svg class="at-transport-icon" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M18 5v14L7 12z" /><path d="M5 5v14" />
-        </svg>`;
-    }
-    if (type === 'next') {
-        return html`<svg class="at-transport-icon" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M6 5v14l11-7z" /><path d="M19 5v14" />
-        </svg>`;
-    }
-    return html`<svg class="at-transport-icon" viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M8 5v14l11-7z" />
-    </svg>`;
-}
-
-function Playback({ device: { playback: { title, subtitle, source } } }) {
-    const sourceName = sources.find(({ type }) => type === source)?.name || source;
+function Playback({ device: { playback: { title, artist, album, station, artwork, source, playStatus, volume } } }) {
+    const sourceName = sources.find(({ type }) => type === source)?.name || sourceLabel(source);
+    const status = playLabels[playStatus] || playStatus;
 
     return html`<div class="at-playing">
+        ${artwork && html`<img class="at-artwork" src=${artwork} alt="" referrerpolicy="no-referrer" />`}
         <div>
             <strong>${title}</strong>
-            ${subtitle && html`<div class="at-muted">${subtitle}</div>`}
-            ${source && html`<div class="at-source"><${SourceIcon} source=${source} className="at-icon" />${sourceName}</div>`}
+            ${artist && html`<div class="at-muted">${artist}</div>`}
+            ${album && html`<div class="at-muted">${album}</div>`}
+            ${station && station !== title && html`<div class="at-muted">${station}</div>`}
+            ${source && source !== 'STANDBY' && html`<div class="at-source">
+                <${SourceIcon} source=${source} className="at-icon" />${sourceName}
+            </div>`}
+            ${status && status !== title && html`<div class="at-muted">${status}</div>`}
         </div>
     </div>
-    <div class="at-controls">
-        <button type="button" disabled aria-label="Previous track"><${TransportIcon} type="previous" /></button>
-        <button type="button" disabled aria-label="Play or pause"><${TransportIcon} type="play" /></button>
-        <button type="button" disabled aria-label="Next track"><${TransportIcon} type="next" /></button>
-        <label>Volume <input type="range" min="0" max="100" value="35" disabled /></label>
-    </div>`;
+    <p class="at-volume">Volume · ${typeof volume === 'number' ? `${volume}%` : 'Unavailable'}</p>`;
+}
+
+function Multiroom() {
+    return html`<p class="at-context">${zone.label}${zone.leader && ` · Leader ${zone.leader}`}</p>`;
 }
 
 function Overview() {
     return html`<h1>Devices</h1>
-        <p class="at-pairing"><span aria-hidden="true">◇</span> Pairing status · No devices paired</p>
+        <${Multiroom} />
         <div class="at-grid">
             ${devices.map(device => html`<article class="at-panel" key=${device.id}>
                 <div class="at-card-header"><h2>${device.name}</h2><${Reachability} device=${device} /></div>
@@ -67,6 +67,7 @@ function Overview() {
 function Detail({ device }) {
     return html`<h1>${device.name}</h1>
         <p class="at-device-status"><${Reachability} device=${device} /></p>
+        <${Multiroom} />
         <div class="at-grid">
             <section class="at-panel">
                 <h2>Playback</h2>
@@ -87,7 +88,7 @@ function Detail({ device }) {
 
 function showRoute() {
     const route = resolveRoute(location.hash, devices, sources);
-    const missingDevice = !inventoryMessage && route.level === 0 &&
+    const missingDevice = route.level === 0 &&
         location.hash.startsWith('#/devices/');
 
     render(html`<div class="at-preview">
@@ -101,8 +102,7 @@ function showRoute() {
             ${route.level > 0 && html`<a class="at-back" href=${route.back}>
                 ← ${route.level === 1 ? 'Back to devices' : `Back to ${route.device.name}`}
             </a>`}
-            <div class="at-muted" role="status">${inventoryMessage ||
-                (missingDevice ? 'Device unavailable.' : '')}</div>
+            <div class="at-muted" role="status">${missingDevice ? 'Device unavailable.' : inventoryMessage}</div>
             ${route.level === 0 && html`<${Overview} />`}
             ${route.level === 1 && html`<${Detail} device=${route.device} />`}
             ${route.level === 2 && html`
@@ -116,27 +116,33 @@ function showRoute() {
 }
 
 document.body.classList.add('at-prototype');
-showRoute();
-window.addEventListener('hashchange', () => {
+function onRouteChange() {
     showRoute();
     document.getElementById('at-page').focus();
     window.scrollTo(0, 0);
-});
-
-async function refreshDevices() {
-    try {
-        await loadDevices(fetch, nextDevices => {
-            devices = nextDevices;
-            inventoryMessage = devices.length ? '' : 'No devices found.';
-            showRoute();
-        });
-    } catch {
-        devices = [];
-        inventoryMessage = 'Device API unavailable. Retrying…';
-        showRoute();
-    } finally {
-        window.setTimeout(refreshDevices, 15000);
-    }
 }
 
-refreshDevices();
+let stopLiveState;
+function start() {
+    if (stopLiveState) return;
+    stopLiveState = startPrototypeLiveState({
+        config: readPrototypeConfig(window),
+        mergeDevicesSnapshot,
+        mergeStatusUpdate,
+        onChange(next) {
+            devices = next.devices;
+            zone = next.zone;
+            inventoryMessage = next.message;
+            showRoute();
+        },
+    });
+    window.addEventListener('hashchange', onRouteChange);
+}
+
+window.addEventListener('pagehide', () => {
+    stopLiveState?.();
+    stopLiveState = undefined;
+    window.removeEventListener('hashchange', onRouteChange);
+});
+window.addEventListener('pageshow', start);
+start();
