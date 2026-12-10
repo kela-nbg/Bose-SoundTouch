@@ -255,8 +255,8 @@ readback. A slow write holds the selection guard until it settles. A refusal,
 timeout, connection loss, or navigation never triggers automatic replay.
 
 Sources come from the selected device's advertised inventory on the shared
-live connection. A ready library, RadioBrowser, or Bluetooth row opens the
-existing preview with a back link to the same device. Other advertised
+live connection. Ready RadioBrowser and Bluetooth rows open their preview
+with a back link to the same device. The library row opens the AT-06 browser. Other advertised
 sources show their availability and have a **Not integrated** label. Opening a
 preview sends no device command. The physical bank is read on detail entry or
 fresh target acquisition and again on selection, with no background polling.
@@ -295,3 +295,78 @@ switching routes and reconnecting.
 To roll back AT-05, revert its single commit. The change has no persisted data
 or migration to reverse. Removing `ui=prototype` from the URL opens the default
 player.
+
+## AT-06 DLNA music library
+
+Open **Music library** from a device's source list. **Browse music library**
+also provides access when the source list has no ready library row. Both
+links retain the selected device. The browser auto-opens a sole ready server
+on the first successful server listing for that route and connection. Use
+**Servers** to choose a different server, **Back** for the parent, **Root**
+for the server root, or a breadcrumb to jump to an ancestor. This folder
+history stays in the library view. The page's back link returns to the
+device. The AT-03 controls stay mounted as the user browses. They use the
+same verified transport routes and individual volume behavior as device
+detail.
+
+| Operation | Existing API and payload |
+| --- | --- |
+| List and manually refresh | `libraryServers` reads `GET /api/control/devices/{id}/library/servers`. The speaker reports registered servers as UDN, name and readiness. |
+| Browse and paginate | `libraryBrowse` reads `GET /api/control/devices/{id}/library/browse` with `account=<udn>/0`. Root uses an empty location. Folder navigation sends the returned `location` and `type`. Additional pages use the 1-based `start` after the last loaded entry. |
+| Play an item | An explicit media-row Play button invokes `libraryPlayChecked`, a `POST /api/control/devices/{id}/library/play` with `account`, `location`, `type`, and `name`. |
+| Verify playback | The AT-03 guard re-reads `GET /api/control/devices/{id}/zone` before dispatch. One `GET /api/control/devices/{id}/now-playing` supplies readback, which must show the same hardware ID and connection epoch, a newer now-playing revision, and the matching playing `STORED_MUSIC` account and location. |
+
+The browser uses the speaker's opaque location tokens as returned. Browse
+provides the display name, item type, folder/playable flags and account.
+The current response has no separate artist, album, duration or artwork
+fields. The API has no library search operation, so the filter applies to
+loaded entries within the current folder. **Load more** advances by the
+unfiltered number of loaded entries and stops on an empty page. Server
+listing, empty folders, unavailable speakers and failed reads have distinct
+states. **Refresh servers** repeats the GET and reloads the open folder if
+its server is still ready. A failed folder read can be retried in place.
+Registration, removal and the legacy speaker source-refresh POST remain
+outside the prototype library.
+
+Folders open for browsing. Playback requires a playable media item with a
+location and a verified standalone target. Both zone leaders and members,
+as well as speakers with uncertain membership, have disabled library Play
+buttons. Group preservation through a library selection is unverified.
+The library sends no ungroup command. A definitive rejection is displayed
+as such. An ambiguous write outcome gets one readback and remains
+unverified if the response lacks matching evidence. The operation stays busy
+until the write settles and never retries automatically. Late reads from
+previous folders, devices and connections cannot repopulate the current
+view. The library uses the existing live state connection and does not
+schedule polling.
+
+### Verification and rollback
+
+Local simulation passed in three blocks, with 143 tests total.
+
+```sh
+node --test --test-isolation=none pkg/service/soundtouchweb/frontend_test/prototypeLibrary.test.mjs
+node --test --test-isolation=none pkg/service/soundtouchweb/frontend_test/prototype{Navigation,LiveState,Controls,Zone,Content}.test.mjs
+node --test --test-isolation=none pkg/service/soundtouchweb/frontend_test/{api,presets,presetMove,sourceAvailability,nowPlaying,stationBrowsers,contentLocation}.test.mjs
+```
+
+| Cases | Simulated evidence |
+| --- | --- |
+| T01–T04 | Device context, sole-server auto-open, explicit selection and read-only refresh |
+| T05–T11 | Nested opaque locations, back/root/server selection, paging and local metadata filter |
+| T12–T14 | Empty/error/offline states, transient browse failure recovery and stale response disposal |
+| T15–T19 | Explicit guarded playback, confirmed readback, duplicate suppression, grouped/unknown targets and preflight races |
+| T20–T23 | Definitive and ambiguous failures, readback mismatch, late completion and shared Library and AT-03 integration |
+
+The supplied device observations report that DiskStation was already
+registered and its root browsed successfully on both SoundTouch devices.
+One transient HTTP 500 recovered. FRITZ and AFTS were observed through
+discovery only, with no configuration changes. This worktree verification
+used local fixtures. It did not repeat the hardware observations or send
+real playback, transport, volume, registration or grouping commands.
+Firmware-specific playback readback and browser layout on hardware remain
+untested.
+
+Revert the AT-06 commit to roll back the prototype Library route. There is
+no stored frontend state or migration to reverse. Removing
+`ui=prototype` from the URL opens the default player.

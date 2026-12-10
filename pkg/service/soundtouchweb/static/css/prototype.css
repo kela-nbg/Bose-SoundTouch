@@ -351,3 +351,61 @@ main.at-shell:focus { outline: none; }
     flex-wrap: wrap;
     overflow-wrap: anywhere;
 }
+
+.at-library-controls {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    margin-bottom: .8rem;
+}
+
+.at-library-controls .at-controls { margin-top: 0; }
+
+.at-library-nav, .at-library-filter {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .5rem;
+    margin-bottom: .75rem;
+    overflow-wrap: anywhere;
+}
+
+.at-library-filter input {
+    max-width: 100%;
+    padding: .35rem;
+}
+
+.at-library .tunein-item { cursor: default; }
+.at-library .tunein-item-info { overflow-wrap: anywhere; }
+
+.at-library-entry {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: .5rem;
+    width: 100%;
+    border: 0;
+    padding: .25rem;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.at-library-entry:disabled { opacity: .65; cursor: default; }
+
+.at-library button:focus-visible, .at-library input:focus-visible {
+    outline: 2px solid var(--at-accent);
+    outline-offset: 3px;
+}
+
+.at-library .tunein-item-name,
+.at-library .tunein-item-desc { white-space: normal; }
+
+.at-library .tunein-play-btn { min-width: 44px; min-height: 44px; }
+.at-library .tunein-play-btn:disabled { opacity: .6; cursor: default; }
+
+@media (max-height: 30rem) {
+    .at-library-controls { position: static; }
+}

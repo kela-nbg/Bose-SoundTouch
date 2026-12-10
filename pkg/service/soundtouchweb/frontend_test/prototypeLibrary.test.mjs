@@ -1,0 +1,360 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { readFileSync } from 'node:fs';
+import { createPrototypeLibrary, filterLibraryEntries, libraryPlaybackReason } from '../static/js/prototypeLibrary.js';
+import { libraryDeviceId, sourcePath } from '../static/js/prototypeNavigation.mjs';
+
+const disk = { udn: 'disk', name: 'DiskStation', ready: true };
+const other = { udn: 'other', name: 'Other', ready: true };
+const track = { name: 'Track', location: '/opaque%2Ftrack?x=1', type: 'track', playable: true };
+const folder = { name: 'Folder', location: '/container/0%2F7', type: 'dir', isDir: true, playable: true };
+const ok = data => ({ success: true, data });
+const page = (entries, totalItems = entries.length) => ok({ entries, totalItems });
+const tick = () => new Promise(resolve => setImmediate(resolve));
+const deferred = () => Promise.withResolvers();
+
+function speaker(id = 'one', epoch = 1) {
+    return {
+        id,
+        target: { id: id + '%3A123', hardwareId: id.toUpperCase(), identity: id + epoch,
+            status: { epoch, nowPlayingRevision: 10 } },
+        transport: { cardId: id, identity: id + epoch },
+    };
+}
+
+function fixture(overrides = {}) {
+    let device = speaker();
+    const calls = [];
+    const reply = (changes = {}) => ok({
+        info: { device_id: 'ONE' },
+        status: { epoch: 1, revision: 12, nowPlayingRevision: 11, connectivity: 'online',
+            nowPlaying: { DeviceID: 'ONE', Source: 'STORED_MUSIC', PlayStatus: 'PLAY_STATE',
+                ContentItem: { SourceAccount: 'disk/0', Location: track.location } },
+            ...changes },
+    });
+    const endpoints = {
+        servers: () => ok([disk]),
+        browse: () => page([folder, track]),
+        play: () => ok({}),
+        nowPlaying: reply,
+        zone: () => true,
+        ...overrides,
+    };
+    const call = name => (...args) => {
+        calls.push([name, ...args]);
+        return endpoints[name](...args);
+    };
+    const library = createPrototypeLibrary({
+        api: { libraryServers: call('servers'), libraryBrowse: call('browse'),
+            libraryPlayChecked: call('play'), deviceNowPlaying: call('nowPlaying') },
+        getDevice: () => device,
+        verifyTransport: call('zone'),
+        acceptReadback: (...args) => calls.push(['accept', ...args]),
+        onChange() {},
+    });
+    const set = next => { device = next; library.sync(device); };
+    const start = async () => { set(device); await tick(); };
+    return { library, state: library.state, start, set, calls, endpoints, reply,
+        play: (item = track, busy = () => false) => library.play(item, busy) };
+}
+
+test('T01 device route and physical read target stay separate', async () => {
+    const devices = [speaker(), speaker('two')];
+    const sources = [{ id: 'library' }, { id: 'radio' }];
+    for (const { id } of devices) assert.equal(libraryDeviceId(sourcePath(id, 'library'), devices, sources), id);
+    assert.equal(libraryDeviceId(sourcePath('one', 'radio'), devices, sources), null);
+    assert.equal(libraryDeviceId(sourcePath('missing', 'library'), devices, sources), null);
+    const f = fixture();
+    f.set(devices[1]);
+    await tick();
+    assert.deepEqual(f.calls[0], ['servers', 'two%3A123']);
+});
+
+test('T02 single ready server auto-opens once, without playback', async () => {
+    const f = fixture();
+    await f.start();
+    assert.equal(f.state().server, disk);
+    assert.deepEqual(f.calls.map(call => call[0]), ['servers', 'browse']);
+    assert.deepEqual(f.calls[1][2], { account: 'disk/0', location: '', type: '' });
+    f.library.showServers();
+    await f.library.refresh();
+    assert.equal(f.state().server, null);
+    assert.equal(f.calls.at(-1)[0], 'servers');
+});
+
+test('T03 multiple servers require selection, and unavailable servers cannot open', async () => {
+    const offline = { ...other, ready: false };
+    const f = fixture({ servers: () => ok([disk, offline]) });
+    await f.start();
+    assert.equal(f.calls.length, 1);
+    await f.library.openServer(offline);
+    assert.equal(f.calls.length, 1);
+    await f.library.openServer(disk);
+    assert.equal(f.state().server, disk);
+});
+
+test('T04 refresh is read-only and removes a disappeared server from the view', async () => {
+    const f = fixture();
+    await f.start();
+    f.endpoints.servers = () => ok([other]);
+    await f.library.refresh();
+    assert.deepEqual(f.state().servers, [other]);
+    assert.equal(f.state().server, null);
+    assert.equal(f.calls.at(-1)[0], 'servers');
+});
+
+test('T05–T07 nested browse uses opaque IDs, supports back, root, and server changes', async () => {
+    const deeper = { ...folder, name: 'Nested', location: 'id/2?x=%20' };
+    const f = fixture({ servers: () => ok([disk, other]), browse: () => page([folder, deeper, track]) });
+    await f.start();
+    await f.library.openServer(disk);
+    await f.library.openFolder(folder);
+    await f.library.openFolder(deeper);
+    assert.deepEqual(f.state().stack.map(frame => frame.location), ['', folder.location, deeper.location]);
+    assert.deepEqual(f.calls.at(-1)[2], { account: 'disk/0', location: deeper.location, type: 'dir' });
+    await f.library.navTo(1);
+    assert.equal(f.calls.at(-1)[2].location, folder.location);
+    await f.library.navTo(0);
+    assert.equal(f.calls.at(-1)[2].location, '');
+    f.library.showServers();
+    await f.library.openServer(other);
+    assert.deepEqual(f.calls.at(-1)[2], { account: 'other/0', location: '', type: '' });
+    assert.ok(f.calls.every(([name]) => name === 'servers' || name === 'browse'));
+});
+
+test('T08–T10 paging uses unfiltered offsets, handles errors and stops on empty pages', async () => {
+    const f = fixture({ browse: () => page([folder, track], 8) });
+    await f.start();
+    f.library.setFilter('folder');
+    assert.deepEqual(filterLibraryEntries(f.state().entries, f.state().filter), [folder]);
+    f.endpoints.browse = () => ({ success: false });
+    await f.library.loadMore();
+    assert.match(f.state().error, /load more/);
+    assert.equal(f.calls.at(-1)[2].start, 3);
+    const next = { ...track, name: 'New' };
+    f.endpoints.browse = () => page([next], 8);
+    await f.library.loadMore();
+    assert.deepEqual(f.state().entries, [folder, track, next]);
+    assert.equal(f.state().filter, 'folder');
+    f.endpoints.browse = () => page([], 8);
+    await f.library.loadMore();
+    assert.equal(f.calls.at(-1)[2].start, 4);
+    assert.equal(f.state().total, 3);
+});
+
+test('T11 filter matches available metadata and clears on folder navigation', async () => {
+    const media = { ...track, artist: 'Example Artist', album: 'Example Album' };
+    const f = fixture({ browse: () => page([folder, media]) });
+    await f.start();
+    f.library.setFilter('  aLBUM ');
+    assert.deepEqual(filterLibraryEntries(f.state().entries, f.state().filter), [media]);
+    assert.deepEqual(filterLibraryEntries(f.state().entries, 'missing'), []);
+    await f.library.openFolder(folder);
+    assert.equal(f.state().filter, '');
+});
+
+test('T12 empty server and folder states are distinct from transient failures', async () => {
+    const f = fixture({ servers: () => ok([]) });
+    await f.start();
+    assert.deepEqual(f.state().servers, []);
+    assert.equal(f.state().error, '');
+    f.endpoints.servers = () => ok([disk]);
+    f.endpoints.browse = () => { throw new Error('HTTP 500'); };
+    await f.library.refresh();
+    await f.library.openServer(disk);
+    assert.match(f.state().error, /Could not open/);
+    f.endpoints.browse = () => page([]);
+    await f.library.navTo(0);
+    assert.equal(f.state().error, '');
+    assert.deepEqual(f.state().entries, []);
+    f.endpoints.servers = () => ({ success: false });
+    await f.library.refresh();
+    assert.equal(f.state().server, null);
+    assert.match(f.state().error, /Could not load media servers/);
+});
+
+test('T13 stale server replies are ignored across device switches and offline state', async () => {
+    const first = deferred();
+    const f = fixture({ servers: id => id.startsWith('one') ? first.promise : ok([other]) });
+    await f.start();
+    f.set(speaker('two'));
+    await tick();
+    first.resolve(ok([disk]));
+    await tick();
+    assert.equal(f.state().server, other);
+    const before = f.calls.length;
+    f.set({ id: 'two', reach: 'Offline' });
+    await f.library.refresh();
+    assert.equal(f.state().identity, undefined);
+    assert.equal(f.calls.length, before);
+});
+
+test('T14 old pages cannot append after navigation; reconnect starts a new session', async () => {
+    const oldPage = deferred();
+    const f = fixture({ browse: (_, request) => request.start ? oldPage.promise : page([folder, track], 3) });
+    await f.start();
+    const pending = f.library.loadMore();
+    await f.library.openFolder(folder);
+    oldPage.resolve(page([{ name: 'Stale' }]));
+    await pending;
+    assert.deepEqual(f.state().entries, [folder, track]);
+    assert.equal(f.state().stack.length, 2);
+    f.set(speaker('one', 2));
+    await tick();
+    assert.equal(f.state().stack.length, 1);
+});
+
+test('T15–T16 explicit media play sends one guarded request and confirms newer readback', async () => {
+    const zone = deferred();
+    const f = fixture({ zone: () => zone.promise });
+    await f.start();
+    const pending = f.play();
+    await f.play();
+    assert.equal(f.library.busy(), true);
+    assert.equal(f.calls.filter(([name]) => name === 'zone').length, 1);
+    zone.resolve(true);
+    await pending;
+    assert.deepEqual(f.calls.find(([name]) => name === 'play'), ['play', 'one%3A123', {
+        account: 'disk/0', location: track.location, type: 'track', name: track.name,
+    }]);
+    assert.deepEqual(f.calls.slice(-3).map(([name]) => name), ['play', 'nowPlaying', 'accept']);
+    assert.equal(f.state().message, 'Playback confirmed.');
+    assert.equal(f.library.busy(), false);
+});
+
+test('T17 folders, missing IDs, mismatched accounts, busy transport and foreign items cannot play', async () => {
+    const missing = { ...track, location: '' };
+    const wrongAccount = { ...track, sourceAccount: 'other/0' };
+    const f = fixture({ browse: () => page([folder, track, missing, wrongAccount]) });
+    await f.start();
+    for (const entry of [folder, missing, wrongAccount, { ...track }]) await f.play(entry);
+    await f.play(track, () => true);
+    assert.deepEqual(f.calls.map(([name]) => name), ['servers', 'browse']);
+});
+
+test('T18 leader, member, unknown topology and missing verification are blocked', async () => {
+    const f = fixture();
+    await f.start();
+    for (const transport of [undefined, { group: true, cardId: 'one' }, { group: true, cardId: 'two' }]) {
+        const device = { ...speaker(), transport };
+        f.set(device);
+        assert.ok(libraryPlaybackReason(device));
+        await f.play();
+    }
+    const device = speaker();
+    delete device.target.status.nowPlayingRevision;
+    f.set(device);
+    await f.play();
+    assert.equal(f.calls.length, 2);
+});
+
+test('T19 zone refusal, navigation, or target change during preflight blocks dispatch', async () => {
+    for (const change of ['refuse', 'folder', 'leave', 'epoch']) {
+        const zone = deferred();
+        const f = fixture({ zone: () => zone.promise });
+        await f.start();
+        const pending = f.play();
+        if (change === 'folder') await f.library.openFolder(folder);
+        if (change === 'leave') f.set(null);
+        if (change === 'epoch') f.set(speaker('one', 2));
+        zone.resolve(change !== 'refuse');
+        await pending;
+        assert.ok(!f.calls.some(([name]) => name === 'play'), change);
+    }
+});
+
+test('T20 definitive refusal skips readback; ambiguous failure gets one readback without replay', async () => {
+    for (const definitive of [true, false]) {
+        const f = fixture({ play: () => { throw Object.assign(new Error('request failed'), { definitive }); } });
+        await f.start();
+        await f.play();
+        assert.equal(f.calls.filter(([name]) => name === 'play').length, 1);
+        assert.equal(f.calls.filter(([name]) => name === 'nowPlaying').length, definitive ? 0 : 1);
+        assert.equal(f.state().message, definitive ? 'Playback request rejected.' : 'Playback confirmed.');
+    }
+});
+
+test('T21 stale revision, wrong epoch, hardware, account, location and missing readback are unverified', async () => {
+    const f = fixture();
+    await f.start();
+    const baseline = f.reply();
+    for (const change of [
+        f.reply({ nowPlayingRevision: 10 }), f.reply({ epoch: 2 }),
+        { ...baseline, data: { ...baseline.data, info: { device_id: 'TWO' } } },
+        f.reply({ nowPlaying: { ...baseline.data.status.nowPlaying, ContentItem: { SourceAccount: 'other/0', Location: track.location } } }),
+        f.reply({ nowPlaying: { ...baseline.data.status.nowPlaying, ContentItem: { SourceAccount: 'disk/0', Location: 'wrong' } } }),
+        null,
+    ]) {
+        f.endpoints.nowPlaying = () => change;
+        await f.play();
+        assert.equal(f.state().message, 'Playback unverified.');
+    }
+    assert.ok(!f.calls.some(([name]) => name === 'accept'));
+});
+
+test('T22 leave during readback: no stale merge, no retry and no overlapping selection', async () => {
+    const readback = deferred();
+    const f = fixture({ nowPlaying: () => readback.promise });
+    await f.start();
+    const pending = f.play();
+    await tick();
+    f.set(null);
+    f.set(speaker());
+    await tick();
+    await f.play();
+    readback.resolve(f.reply());
+    await pending;
+    assert.equal(f.calls.filter(([name]) => name === 'play').length, 1);
+    assert.ok(!f.calls.some(([name]) => name === 'accept'));
+    assert.equal(f.state().message, undefined);
+});
+
+test('T23 prototype integrates the existing controls and default player retains its Library entry', () => {
+    const source = file => readFileSync(new URL('../static/js/' + file, import.meta.url), 'utf8');
+    assert.match(source('prototypeApp.js'), /at-library-controls[\s\S]*?<\$\{Controls\}[\s\S]*?<\$\{DeviceLibrary\}/);
+    assert.match(source('app.js'), /<\$\{Library\}/);
+    assert.doesNotMatch(source('prototypeLibrary.js'), /library(?:Add|Remove|Refresh|Discover)|WebSocket|setInterval/);
+});
+
+test('T23 shared Library templates render actionable server, folder and media rows', async () => {
+    const { registerHooks } = await import('node:module');
+    const hooks = registerHooks({
+        resolve(specifier, context, next) {
+            const modules = { preact: 'preact.module.js', 'preact/hooks': 'preact-hooks.module.js', htm: 'htm.module.js' };
+            return next(Object.hasOwn(modules, specifier)
+                ? new URL('../static/lib/' + modules[specifier], import.meta.url).href : specifier, context);
+        },
+    });
+    let DeviceLibrary;
+    try {
+        ({ DeviceLibrary } = await import('../static/js/components/Library.js'));
+    } finally {
+        hooks.deregister();
+    }
+    function* descendants(node) {
+        if (Array.isArray(node)) {
+            for (const child of node) yield* descendants(child);
+        } else if (node?.props) {
+            yield node;
+            yield* descendants(node.props.children);
+        }
+    }
+
+    const f = fixture({ servers: () => ok([disk, other]) });
+    await f.start();
+    const props = { library: f.library, device: { ...speaker(), name: 'Speaker One' },
+        transportBusy: () => false, playbackReason: '' };
+    const nodes = () => [...descendants(DeviceLibrary(props))];
+    const rows = () => nodes().filter(node => node.props.class === 'at-library-entry');
+    assert.equal(rows().length, 2);
+    await rows()[0].props.onClick();
+    assert.equal(rows().length, 1);
+    assert.ok(nodes().some(node => node.props['aria-current'] === 'location'));
+    const mediaButton = () => nodes().find(node => node.props['aria-label'] === 'Play Track on Speaker One');
+    assert.equal(mediaButton().props.disabled, false);
+    props.playbackReason = 'Library playback is unavailable while grouped.';
+    assert.equal(mediaButton().props.disabled, true);
+    await rows()[0].props.onClick();
+    assert.equal(f.state().stack.at(-1).location, folder.location);
+    assert.ok(!f.calls.some(([name]) => name === 'play'));
+});

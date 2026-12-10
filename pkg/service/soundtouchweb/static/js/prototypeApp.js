@@ -1,10 +1,13 @@
 import { h, render } from 'preact';
 import htm from 'htm';
+import { api } from './api.js';
+import { DeviceLibrary } from './components/Library.js';
+import { createPrototypeLibrary, libraryPlaybackReason } from './prototypeLibrary.js';
 import { SourceIcon } from './sourceIcons.js';
 import { mergeDevicesSnapshot, mergeStatusUpdate } from './app.js';
 import { artworkURL, devices as cards, readPrototypeConfig, sources, startPrototypeLiveState } from './prototypeData.js';
 import { sourceLabel } from './sourceLabels.js';
-import { devicePath, resolveRoute, sourcePath } from './prototypeNavigation.mjs';
+import { devicePath, libraryDeviceId, resolveRoute, sourcePath } from './prototypeNavigation.mjs';
 
 import {
     confirmedVolume, createPrototypeVolume, muteAction, transportActions, usePrototypeTransport,
@@ -62,6 +65,11 @@ function getDevice(id) {
 const acceptReadback = (...args) => stopLiveState?.acceptReadback(...args);
 const verifyTransport = (...args) => stopLiveState?.verifyTransport(...args);
 let volumes;
+let library;
+
+function currentLibraryDevice() {
+    return getDevice(libraryDeviceId(location.hash, devices, sources));
+}
 
 const controlSymbols = {
     Previous: 'M6 5v14 M18 5l-10 7 10 7Z',
@@ -80,7 +88,7 @@ function Controls({ device, transports }) {
     const transport = transports[route?.cardId];
     const leader = getDevice(route?.cardId);
     const controllers = Object.values(transports);
-    const busy = transport?.busy || controllers.some(controller =>
+    const busy = library.busy() || transport?.busy || controllers.some(controller =>
         controller.isGroupBusy() || (route?.group && controller.busy));
     const actions = transportActions(leader?.target);
     actions.mute = muteAction(device.target, route);
@@ -98,8 +106,8 @@ function Controls({ device, transports }) {
                 aria-label=${label + ' · ' + device.name}
                 disabled=${!actions[name] || !transport || busy}
                 onClick=${() => {
-                    const latest = getDevice(device.id).transport;
-                    if (latest?.identity !== route?.identity ||
+                    const latest = getDevice(device.id)?.transport;
+                    if (library.busy() || latest?.identity !== route?.identity ||
                         controllers.some(controller => controller.isGroupBusy() || (route?.group && controller.isBusy()))) return;
                     transport?.run(latest, name, actions[name], device.id);
                 }}>
@@ -197,6 +205,11 @@ function MusicSources({ device, items }) {
                             ${!route && html`<span class="at-muted">Not integrated</span>`}
                         </div>`;
                 })}
+        ${!items?.some(item => item.available && item.route?.id === 'library') && html`
+            <a class="at-row at-source-row" href=${sourcePath(device.id, 'library')}>
+                <${SourceIcon} source="STORED_MUSIC" className="at-icon" />
+                <span>Browse music library</span><span aria-hidden="true">→</span>
+            </a>`}
     </section>`;
 }
 
@@ -251,6 +264,7 @@ function Prototype() {
         [second.id]: usePrototypeTransport(getDevice(second.id), () => getDevice(second.id), acceptReadback, verifyTransport),
     };
     const route = resolveRoute(location.hash, devices, sources);
+    const transportBusy = () => Object.values(transports).some(controller => controller.isBusy());
     const missingDevice = route.level === 0 &&
         location.hash.startsWith('#/devices/');
 
@@ -271,9 +285,16 @@ function Prototype() {
             ${route.level === 2 && html`
                 <p class="at-context">${route.device.name} · <${Reachability} device=${route.device} /></p>
                 <h1>${route.source.name}</h1>
-                <section class="at-panel">
-                    <p class="at-muted">Source preview placeholder</p>
-                </section>`}
+                ${route.source.id === 'library' ? html`
+                    <section class="at-panel at-library-controls" aria-label="Speaker controls">
+                        <${Controls} device=${route.device} transports=${transports} />
+                    </section>
+                    <section class="at-panel">
+                        <${DeviceLibrary} library=${library} device=${route.device}
+                            playbackReason=${libraryPlaybackReason(route.device)} transportBusy=${transportBusy} />
+                    </section>` : html`<section class="at-panel">
+                        <p class="at-muted">Source preview placeholder</p>
+                    </section>`}`}
         </main>
     </div>`;
 }
@@ -303,6 +324,10 @@ function start() {
         onChange: showRoute,
         onReadback: acceptReadback,
     })]));
+    library ??= createPrototypeLibrary({
+        api, getDevice: currentLibraryDevice, verifyTransport, acceptReadback,
+        onChange: () => { if (stopLiveState) showRoute(); },
+    });
     stopLiveState = startPrototypeLiveState({
         config: readPrototypeConfig(window),
         mergeDevicesSnapshot,
@@ -316,6 +341,7 @@ function start() {
             grouping = next.grouping;
             detail = next.detail;
             inventoryMessage = next.message;
+            library.sync(currentLibraryDevice());
             showRoute();
         },
     });
@@ -325,6 +351,7 @@ function start() {
 window.addEventListener('pagehide', () => {
     stopLiveState?.();
     stopLiveState = undefined;
+    library.sync(null);
     Object.values(volumes || {}).forEach(volume => volume.dispose());
     render(null, root);
     window.removeEventListener('hashchange', onRouteChange);

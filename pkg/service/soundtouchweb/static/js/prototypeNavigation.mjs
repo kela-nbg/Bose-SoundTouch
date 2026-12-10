@@ -18,3 +18,8 @@ export function resolveRoute(hash, devices, sources) {
 
     return { level: 2, device, source, back: devicePath(device.id) };
 }
+
+export function libraryDeviceId(hash, devices, sources) {
+    const route = resolveRoute(hash, devices, sources);
+    return route.source?.id === 'library' ? route.device.id : null;
+}
