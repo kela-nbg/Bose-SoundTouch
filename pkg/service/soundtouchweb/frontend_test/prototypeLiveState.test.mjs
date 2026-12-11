@@ -124,15 +124,20 @@ test('T01: two permanent named cards bind only configured hardware IDs', t => {
     assert.doesNotMatch(JSON.stringify(live.state), /synthetic-|new control key|Renamed/);
 });
 
-test('T02: runtime configuration is session-scoped, optional and tolerant of unavailable storage', t => {
-    assert.deepEqual(readPrototypeConfig({ sessionStorage: {
-        getItem(key) {
-            assert.equal(key, 'aftertouch.prototype.hardwareIds');
-            return JSON.stringify(config);
+test('T02: runtime configuration comes from the server-rendered page', t => {
+    const browser = textContent => ({
+        document: { getElementById(id) {
+            assert.equal(id, 'aftertouch-device-config');
+            return textContent === undefined ? null : { textContent };
+        } },
+        get sessionStorage() {
+            assert.fail('Device IDs must come from the server');
         },
-    } }), config);
-    assert.equal(readPrototypeConfig({ sessionStorage: { getItem: () => '{' } }), null);
-    assert.equal(readPrototypeConfig({ get sessionStorage() { throw new Error(); } }), null);
+    });
+    assert.deepEqual(readPrototypeConfig(browser(JSON.stringify(config))), config);
+    assert.equal(readPrototypeConfig(browser('null')), null);
+    assert.equal(readPrototypeConfig(browser('{')), null);
+    assert.equal(readPrototypeConfig(browser()), null);
     const live = harness(t, { config: null });
     live.ws.snapshot(both());
     assert.deepEqual(live.state.devices.map(device => device.reach), ['Unconfigured', 'Unconfigured']);
@@ -348,19 +353,31 @@ test('T14: the only API requests in the prototype are inventory and zone GETs', 
     assert.equal(live.timers.size, 0);
 });
 
-test('T15: the default HTML entry point loads only the default app', async () => {
+test('T15: the default HTML entry point requires server configuration and honors explicit UI selection', async () => {
     const html = await readFile(new URL('../static/index.html', import.meta.url), 'utf8');
-    const bootstrap = html.match(/<script>\s*(var preview =[\s\S]*?)<\/script>/)[1];
-    for (const [search, expected] of [
-        ['', ['/app/static/js/app.js']],
-        ['?ui=other', ['/app/static/js/app.js']],
-        ['?ui=prototype', ['/app/static/css/prototype.css', '/app/static/js/prototypeApp.js']],
+    const bootstrap = html.match(/<script>\s*(var ui =[\s\S]*?)<\/script>/)[1];
+    const fallback = html.match(/id="aftertouch-device-config">([^<]+)<\/script>/)[1];
+    const configured = JSON.stringify(config);
+    const legacy = ['/app/static/js/app.js'];
+    const prototype = ['/app/static/css/prototype.css', '/app/static/js/prototypeApp.js'];
+    for (const [search, textContent, expected] of [
+        ['', fallback, legacy],
+        ['', configured, prototype],
+        ['?ui=legacy', configured, legacy],
+        ['?ui=other', configured, legacy],
+        ['?ui=prototype', fallback, prototype],
+        ['?ui=prototype', configured, prototype],
     ]) {
         const assets = [];
         const append = element => assets.push(element.href || element.src);
         runInNewContext(bootstrap, {
             URLSearchParams, location: { search },
-            document: { createElement: () => ({}), head: { appendChild: append }, body: { appendChild: append } },
+            document: {
+                getElementById: () => ({ textContent }),
+                createElement: () => ({}),
+                head: { appendChild: append },
+                body: { appendChild: append },
+            },
         });
         assert.deepEqual(assets, expected);
     }
