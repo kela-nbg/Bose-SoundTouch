@@ -193,7 +193,7 @@ function Grouping() {
         <p class="at-control-status" role="status">${message ||
             (topology === null && actions.length === 1
                 ? 'Dieses Gerät spielt bereits.' : topology === null && !busy && actions.length === 0
-                    ? 'Zum Gruppieren eine unterstützte Quelle abspielen.' : '')}
+                    ? 'Zum Gruppieren auf dem Gerät, das führen soll, eine für Multiroom unterstützte Quelle abspielen.' : '')}
         </p>
     </section>`;
 }
@@ -268,7 +268,7 @@ function MusicSources({ device, items }) {
 }
 
 function Overview() {
-    return html`<h1>Geräte</h1>
+    return html`<h1>AfterTouch</h1>
         <div class="at-grid">
             ${devices.map((device, index) => {
                 const level = confirmedVolume(device.target);
@@ -417,15 +417,9 @@ function Prototype() {
         location.hash.startsWith('#/devices/');
 
     return html`<div class="at-preview" data-level=${route.level || undefined} lang="de">
-        <header class="at-header">
-            <div class="at-shell at-topbar">
-                <strong>AfterTouch</strong>
-                <span class="at-badge">Vorschau</span>
-            </div>
-        </header>
         <main class="at-shell" id="at-page" tabindex="-1" onScrollCapture=${route.source?.id === 'library' ? recordScroll : undefined}>
             ${route.level > 0 && html`<a class="at-back" href=${route.back}>
-                ← ${route.level === 1 ? 'Geräte' : route.device.name}
+                ← ${route.level === 1 ? 'AfterTouch' : route.device.name}
             </a>`}
             <div class="at-muted" role="status">${missingDevice ? 'Gerät nicht verfügbar.' : inventoryMessage}</div>
             ${route.level === 0 && html`<${Overview} />`}
