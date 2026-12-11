@@ -1,0 +1,428 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { registerHooks } from 'node:module';
+import test from 'node:test';
+import { api } from '../static/js/api.js';
+import { controlTargets, startPrototypeLiveState } from '../static/js/prototypeData.js';
+
+const hooks = registerHooks({
+    resolve(specifier, context, next) {
+        const vendor = { preact: 'preact.module.js', 'preact/hooks': 'preact-hooks.module.js' }[specifier];
+        return next(vendor ? new URL('../static/lib/' + vendor, import.meta.url).href : specifier, context);
+    },
+});
+const { h, render, options } = await import('../static/lib/preact.module.js');
+const { createPrototypeVolume, muteAction, transportActions, usePrototypeTransport } =
+    await import('../static/js/prototypeControls.js');
+hooks.deregister();
+
+const ok = data => ({ success: true, data });
+const flush = () => new Promise(resolve => setImmediate(resolve));
+const source = { Source: 'STORED_MUSIC', PlayStatus: 'PLAY_STATE', Track: 'Track one' };
+const standalone = { leader: null };
+
+function target(name = 'a', level = 35, revision = 1, nowPlaying = source) {
+    return {
+        hardwareId: name, id: name, identity: name,
+        status: { epoch: 1, revision, nowPlayingRevision: revision, connectivity: 'online',
+            nowPlaying, volume: { ActualVolume: level, MuteEnabled: false } },
+    };
+}
+
+function pair() {
+    return ['a', 'b'].map(id => ({
+        card: { id }, reach: 'Online',
+        device: { ...target(id), controlId: id, direct: true },
+    }));
+}
+
+function project(bound, claims = [], reads = [standalone, standalone], fresh = true, extra = []) {
+    return controlTargets(bound, [...bound.map(({ device }) => device), ...extra], claims, reads, fresh);
+}
+
+function deferred() {
+    let resolve;
+    const promise = new Promise(done => { resolve = done; });
+    return { resolve, promise };
+}
+
+function volumeHarness(t, initial = target(), overrides = {}) {
+    let current = initial;
+    const writes = [];
+    const reads = [];
+    const pending = [];
+    const volume = createPrototypeVolume({
+        interval: 0,
+        getTarget: () => current,
+        onChange() {},
+        onReadback(_id, status) {
+            if (current && status.revision > current.status.revision) current = { ...current, status };
+        },
+        client: {
+            volume(id, level) {
+                writes.push([id, level]);
+                if (overrides.volume) return overrides.volume();
+                const request = deferred();
+                pending.push(request);
+                return request.promise;
+            },
+            async device(id) {
+                reads.push(id);
+                return overrides.device?.() ?? ok({ info: { device_id: id }, status: current.status });
+            },
+        },
+    });
+    t.after(volume.dispose);
+    return {
+        ...volume, writes, reads, pending,
+        update(value) { current = value; return volume.state(); },
+        submit(level) { volume.input(level); volume.commit(level); },
+    };
+}
+
+test('T01: only a fresh, unique, directly addressable physical target can get controls', () => {
+    const bound = pair();
+    assert.ok(project(bound).every(item => item.target && item.transport));
+    assert.ok(project(bound, [], [], false).every(item => !item.target && !item.transport));
+    assert.equal(project(bound, [], [standalone, standalone], true, [bound[0].device])[0].target, null);
+    for (const reach of ['Offline', 'Stale', 'Unknown', 'Unconfigured', 'Missing']) {
+        assert.equal(project([{ ...bound[0], reach }, bound[1]])[0].target, null);
+    }
+    bound[0].device.direct = false;
+    assert.equal(project(bound)[0].target, null);
+});
+
+test('T02: Play only resumes a paused current track and Pause uses its own key', () => {
+    assert.deepEqual(transportActions(target()).toggle, { action: 'pause', key: 'PAUSE' });
+    assert.deepEqual(transportActions(target('a', 35, 1, { ...source, PlayStatus: 'PAUSE_STATE' })).toggle,
+        { action: 'play', key: 'PLAY' });
+    for (const PlayStatus of ['STOP_STATE', 'STANDBY', 'BUFFERING_STATE', 'INVALID_PLAY_STATE']) {
+        assert.equal(transportActions(target('a', 35, 1, { ...source, PlayStatus })).toggle, undefined);
+    }
+    assert.equal(transportActions(target('a', 35, 1, { Source: 'SPOTIFY', PlayStatus: 'PAUSE_STATE' })).toggle, undefined);
+});
+
+test('T03: Stop and directional skip obey the live source and each direction flag', () => {
+    for (const Source of ['STORED_MUSIC', 'SPOTIFY']) {
+        const actions = transportActions(target('a', 35, 1, { ...source, Source, SkipEnabled: {} }));
+        assert.equal(actions.stop.key, 'STOP');
+        assert.equal(actions.next.key, 'NEXT_TRACK');
+        assert.equal(actions.previous, undefined);
+        const previous = transportActions(target('a', 35, 1, { ...source, Source, SkipPreviousEnabled: {} }));
+        assert.equal(previous.previous.key, 'PREV_TRACK');
+        assert.equal(previous.next, undefined);
+    }
+    for (const Source of ['RADIO_BROWSER', 'TUNEIN', 'BLUETOOTH', 'AUX', 'STANDBY', 'UNKNOWN']) {
+        assert.deepEqual(transportActions(target('a', 35, 1, { ...source, Source, SkipEnabled: {} })), {});
+    }
+});
+
+test('T04: mute needs reliable boolean volume readback and a verified standalone target', () => {
+    const own = { cardId: 'a', identity: 'a' };
+    const speaker = target();
+    assert.equal(muteAction(speaker, own).action, 'mute-on');
+    speaker.status.volume.MuteEnabled = true;
+    assert.equal(muteAction(speaker, own).action, 'mute-off');
+    assert.equal(muteAction(speaker, { ...own, group: true }), null);
+    assert.equal(muteAction(speaker, null), null);
+    delete speaker.status.volume.MuteEnabled;
+    assert.equal(muteAction(speaker, own), null);
+});
+
+test('T05: range input previews numbers and only change commits the final level', async t => {
+    const volume = volumeHarness(t);
+    volume.input(0);
+    volume.input(100);
+    assert.deepEqual(volume.writes, []);
+    assert.deepEqual(volume.state(), { confirmed: 35, value: 100, message: '', enabled: true });
+    volume.commit(100);
+    volume.commit(100);
+    assert.deepEqual(volume.writes, [['a', 100]]);
+    volume.update(target('a', 100, 2));
+    volume.pending[0].resolve(ok());
+    await flush();
+    assert.equal(volume.state().confirmed, 100);
+    assert.equal(volume.state().message, 'Volume confirmed');
+});
+
+test('T06: live changes and older request completion cannot roll back a new drag', async t => {
+    const volume = volumeHarness(t);
+    volume.submit(44);
+    volume.input(71);
+    volume.update(target('a', 44, 2));
+    volume.pending[0].resolve(ok());
+    await flush();
+    assert.equal(volume.state().value, 71);
+    assert.equal(volume.state().confirmed, 44);
+    volume.commit(71);
+    assert.deepEqual(volume.writes, [['a', 44], ['a', 71]]);
+    volume.pending[1].resolve(ok());
+});
+
+test('T07: keyboard commits collapse to the latest final value in request order', async t => {
+    const volume = volumeHarness(t);
+    volume.submit(36);
+    volume.submit(37);
+    volume.submit(38);
+    volume.submit(38);
+    assert.deepEqual(volume.writes, [['a', 36]]);
+    volume.pending[0].resolve(ok());
+    await flush();
+    assert.deepEqual(volume.writes, [['a', 36], ['a', 38]]);
+    volume.pending[1].resolve(ok());
+});
+
+test('T08: individual volume writes proceed independently across devices', async t => {
+    const first = volumeHarness(t);
+    const second = volumeHarness(t, target('b'));
+    first.submit(48);
+    second.submit(0);
+    assert.deepEqual(first.writes, [['a', 48]]);
+    assert.deepEqual(second.writes, [['b', 0]]);
+    second.update(target('b', 0, 2));
+    second.pending[0].resolve(ok());
+    await flush();
+    assert.equal(second.state().confirmed, 0);
+    assert.equal(first.state().confirmed, 35);
+    first.pending[0].resolve(ok());
+
+    const requests = [];
+    t.mock.method(globalThis, 'fetch', async (url, opts) => {
+        requests.push([url, opts.method]);
+        return { json: async () => ok() };
+    });
+    const direct = volumeHarness(t, { ...target(), id: 'a%20speaker' }, {
+        volume: () => api.volume('a%20speaker', 57),
+    });
+    direct.submit(57);
+    await flush();
+    assert.deepEqual(requests, [['/api/control/devices/a%20speaker/volume/57', 'POST']]);
+});
+
+test('T09: a definitive error resyncs and surfaces failure without retrying', async t => {
+    const volume = volumeHarness(t, target(), {
+        volume: async () => ({ success: false, error: 'Device not found' }),
+    });
+    volume.submit(80);
+    await flush();
+    assert.equal(volume.state().message, 'Volume change failed');
+    assert.equal(volume.state().value, 35);
+    assert.deepEqual(volume.writes, [['a', 80]]);
+    assert.deepEqual(volume.reads, ['a']);
+});
+
+test('T10: timeout keeps write ordering and late readback can verify the result', async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const volume = volumeHarness(t);
+    volume.submit(54);
+    t.mock.timers.tick(5000);
+    assert.match(volume.state().message, /timed out/);
+    assert.deepEqual(volume.writes, [['a', 54]]);
+    volume.update(target('a', 54, 2));
+    volume.pending[0].resolve(ok());
+    await flush();
+    assert.equal(volume.state().message, 'Volume confirmed');
+});
+
+test('T11: ambiguous write failure is reconciled by matching fresh device readback', async t => {
+    const volume = volumeHarness(t, target(), {
+        volume: async () => { throw new Error('Connection lost'); },
+        device: () => ok({ info: { device_id: 'a' }, status: target('a', 55, 2).status }),
+    });
+    volume.submit(55);
+    await flush();
+    assert.equal(volume.state().message, 'Volume confirmed');
+    assert.equal(volume.state().value, 55);
+    assert.equal(volume.writes.length, 1);
+});
+
+test('T12: wrong identity or older readback cannot replace the confirmed level', async t => {
+    for (const info of [{ device_id: 'b' }, { device_id: 'a' }]) {
+        const volume = volumeHarness(t, target('a', 35, 3), {
+            volume: async () => ok(),
+            device: () => ok({ info, status: target('a', 55, 2).status }),
+        });
+        volume.submit(55);
+        await flush();
+        assert.equal(volume.state().value, 35);
+        assert.equal(volume.state().message, 'Volume change unverified');
+    }
+});
+
+test('T13: target loss discards a queued write and an uncommitted gesture', async t => {
+    const volume = volumeHarness(t);
+    volume.submit(44);
+    volume.submit(72);
+    volume.input(90);
+    assert.equal(volume.update(null).enabled, false);
+    volume.update(target('a', 30, 2));
+    volume.commit(90);
+    volume.pending[0].resolve(ok());
+    await flush();
+    assert.deepEqual(volume.writes, [['a', 44]]);
+    assert.deepEqual(volume.reads, []);
+    assert.equal(volume.state().value, 30);
+});
+
+test('T14: common-zone members resolve to one verified leader and keep individual targets', () => {
+    const bound = pair();
+    const [first, second] = project(bound, [{ leader: 'b', members: ['a', 'b', 'c'] }], []);
+    assert.deepEqual(first.transport, second.transport);
+    assert.equal(first.transport.cardId, 'b');
+    assert.equal(first.transport.group, true);
+    assert.notEqual(first.target.id, second.target.id);
+});
+
+test('T15: conflicting claims, inconsistent members and external leaders are disabled', () => {
+    const bound = pair();
+    for (const [claims, reads] of [
+        [[{ leader: 'c', members: ['a', 'b', 'c'] }], []],
+        [[{ leader: 'a', members: ['a', 'b'] }, { leader: 'b', members: ['a', 'b'] }], []],
+        [[], [{ leader: 'a', members: ['a', 'b'] }, { leader: 'a', members: ['a', 'b', 'c'] }]],
+        [[], [standalone, { leader: 'b', members: ['a', 'b'] }]],
+    ]) {
+        assert.ok(project(bound, claims, reads).every(item => item.target && !item.transport));
+    }
+});
+
+test('T16: a common-zone command is sent once through the leader across renders', async t => {
+    const [first, second] = project(pair(), [{ leader: 'b', members: ['a', 'b'] }], []);
+    const write = deferred();
+    const preflight = deferred();
+    const calls = [];
+    const verification = [];
+    const device = { ...second, id: 'b' };
+    const root = { childNodes: [] };
+    const original = options.requestAnimationFrame;
+    options.requestAnimationFrame = callback => callback();
+    t.after(() => { render(null, root); options.requestAnimationFrame = original; });
+    t.mock.method(globalThis, 'fetch', (url, opts = {}) => {
+        calls.push([url, opts.method ?? 'GET']);
+        if (url.endsWith('/now-playing')) return Promise.resolve({
+            json: async () => ok({ info: { device_id: 'b' },
+                status: target('b', 35, 2, { ...source, PlayStatus: 'STOP_STATE' }).status }),
+        });
+        if (url.endsWith('/key/STOP')) return Promise.resolve({ ok: true, json: async () => ok() });
+        return write.promise;
+    });
+    let controller;
+    function Mount() {
+        controller = usePrototypeTransport(device, () => device, () => {}, (originId, route) => {
+            verification.push([originId, route.cardId]);
+            return preflight.promise;
+        });
+        return null;
+    }
+    render(h(Mount), root);
+    const action = transportActions(second.target).toggle;
+    assert.ok(controller.run(first.transport, 'toggle', action, 'a'));
+    render(h(Mount), root);
+    assert.equal(controller.run(second.transport, 'toggle', action, 'b'), false);
+    assert.deepEqual(verification, [['a', 'b']]);
+    assert.deepEqual(calls, []);
+    preflight.resolve(true);
+    await flush();
+    assert.equal(controller.run(second.transport, 'toggle', action, 'b'), false);
+    assert.deepEqual(calls, [['/api/control/devices/b/key/PAUSE', 'POST']]);
+    write.resolve({ ok: false, status: 400, json: async () => ({ success: false }) });
+    await flush();
+    render(h(Mount), root);
+    assert.ok(controller.run(first.transport, 'stop', transportActions(second.target).stop, 'a'));
+    await flush();
+    assert.equal(controller.text, 'Playback stopped');
+    assert.deepEqual(calls.slice(1), [
+        ['/api/control/devices/b/key/STOP', 'POST'],
+        ['/api/control/devices/b/now-playing', 'GET'],
+    ]);
+});
+
+test('T17: live close, visibility loss and contradictory zone readbacks block commands', async () => {
+    let socket;
+    let controls;
+    const document = new EventTarget();
+    document.visibilityState = 'visible';
+    const inventory = {
+        a: { info: { device_id: 'a' }, status: target().status },
+        b: { info: { device_id: 'b' }, status: target('b').status },
+    };
+    let zone = ok({ isStandalone: true, members: [] });
+    const stop = startPrototypeLiveState({
+        config: { 'soundtouch-10': 'a', 'wireless-link': 'b' }, onChange(_state, next) { controls = next; },
+        mergeDevicesSnapshot: (_previous, next) => next,
+        mergeStatusUpdate: (previous, id, status) => ({ ...previous, [id]: { ...previous[id], status } }),
+        browser: {
+            location: { protocol: 'https:', host: 'synthetic.invalid' }, document,
+            WebSocket: class { constructor() { socket = this; } close() {} },
+            setTimeout: () => 1, clearTimeout() {},
+        },
+        readAPI: { devices: () => new Promise(() => {}), zone: async () => zone },
+    });
+    const snapshot = () => socket.onmessage({ data: JSON.stringify({ type: 'devices', data: inventory }) });
+    try {
+        assert.equal(controls[0].target, null);
+        snapshot();
+        await flush();
+        assert.ok(controls[0].target);
+        const expected = controls[0].transport;
+        assert.equal(await stop.verifyTransport('soundtouch-10', expected), true);
+        zone = ok({ isSlave: true, masterHwId: 'external', members: [{ deviceIds: ['a'] }] });
+        assert.equal(await stop.verifyTransport('soundtouch-10', expected), false);
+        assert.equal(controls[0].transport, null);
+        document.visibilityState = 'hidden';
+        document.dispatchEvent(new Event('visibilitychange'));
+        snapshot();
+        assert.equal(controls[0].target, null);
+        document.visibilityState = 'visible';
+        document.dispatchEvent(new Event('visibilitychange'));
+        assert.equal(controls[0].target, null);
+        snapshot();
+        assert.ok(controls[0].target);
+        socket.onclose();
+        assert.equal(controls[0].target, null);
+    } finally {
+        stop();
+    }
+});
+
+test('T18: route cancellation and disposal never submit an unfinished range gesture', t => {
+    const volume = volumeHarness(t);
+    volume.input(80);
+    volume.cancel();
+    volume.commit(80);
+    volume.input(82);
+    volume.dispose();
+    volume.commit(82);
+    assert.deepEqual(volume.writes, []);
+});
+
+test('T19: overview is read-only and detail retains accessible prototype controls', async () => {
+    const app = await readFile(new URL('../static/js/prototypeApp.js', import.meta.url), 'utf8');
+    const index = await readFile(new URL('../static/index.html', import.meta.url), 'utf8');
+    const css = await readFile(new URL('../static/css/prototype.css', import.meta.url), 'utf8');
+    const overview = app.slice(app.indexOf('function Overview('), app.indexOf('function Detail('));
+    const detail = app.slice(app.indexOf('function Detail('), app.indexOf('function Prototype('));
+    const controls = app.slice(app.indexOf('function Controls('), app.indexOf('function Overview('));
+    assert.match(overview, /<\$\{Reachability\}/);
+    assert.match(overview, /<\$\{Playback\}/);
+    assert.match(overview, /confirmedVolume\(device.target\)/);
+    assert.match(overview, /Bestätigte Lautstärke .*Nicht verfügbar/);
+    assert.match(overview, /<a class="at-row" href=\$\{devicePath/);
+    assert.doesNotMatch(overview, /<\$\{Controls\}|<(?:button|input)\b|on(?:Click|Input|Change)=/);
+    assert.match(detail, /<\$\{Controls\}/);
+    for (const label of ['Previous', 'Play', 'Pause', 'Stop', 'Next', 'Mute', 'Unmute']) {
+        assert.match(app, new RegExp("^    " + label + ": 'M", 'm'));
+        assert.ok(controls.includes("'" + label + "'"), label);
+    }
+    assert.match(controls, /aria-label=\$\{controlLabels\[label\] \+ .*device.name\}/);
+    assert.match(controls, /aria-busy=\$\{Boolean\(busy\)\}/);
+    assert.match(controls, /disabled=\$\{!actions\[name\] \|\| !transport \|\| busy\}/);
+    assert.match(controls, /<svg [^>]+aria-hidden="true" focusable="false"/);
+    assert.match(controls, /<path d=\$\{controlSymbols\[label\]\}/);
+    assert.match(css, /\.at-transport button \{[^}]*min-height: 44px;[^}]*min-width: 44px;/);
+    assert.match(css, /\.at-transport button:focus-visible/);
+    assert.match(controls, /<label .*for=.*volumeId/);
+    assert.match(controls, /type="range" min="0" max="100" step="1"/);
+    assert.match(controls, /onInput=.*volume.input/);
+    assert.match(controls, /onChange=.*volume.commit/);
+    assert.match(index, /preview \? '.*prototypeApp.js' : '.*app.js'/);
+});

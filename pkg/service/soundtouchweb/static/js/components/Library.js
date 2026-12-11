@@ -2,11 +2,99 @@ import { h } from 'preact';
 import { useState, useEffect, useRef } from 'preact/hooks';
 import htm from 'htm';
 import { api } from '../api.js';
+import { filterLibraryEntries, libraryMetadata } from '../prototypeLibrary.js';
 import { PresetPicker } from './PresetPicker.js';
 import { verifyPresetEdit } from '../presetMove.mjs';
 import { usePresetTarget } from '../usePresetTarget.js';
 
 const html = htm.bind(h);
+
+function EntryLabel({ name, description, tag = 'div' }) {
+    return html`<${tag} class="tunein-item-info">
+        <span class="tunein-item-name">${name}</span>
+        ${description && html`<span class="tunein-item-desc">${description}</span>`}
+    </${tag}>`;
+}
+
+export function DeviceLibrary({ library, device, playbackReason, transportBusy }) {
+    const state = library.state();
+    if (state?.cardId !== device.id) return null;
+    const { server, servers, stack, loading, refreshing, error, entries, total, filter, message, relay, cached, readIdentity } = state;
+    const visible = filterLibraryEntries(entries, filter);
+    const busy = loading || refreshing;
+    return html`<div class="tunein-browser at-library" aria-label="Musikbibliothek">
+        <nav class="at-library-nav" aria-label="Bibliothek">
+            ${server && html`
+                <button type="button" class="btn-secondary" disabled=${refreshing}
+                    onClick=${library.showServers}>Server</button>
+                ${stack.length > 1 && html`
+                    <button type="button" class="btn-secondary" disabled=${refreshing}
+                        onClick=${() => library.navTo(stack.length - 2)}>Zurück</button>
+                    <button type="button" class="btn-secondary" disabled=${refreshing}
+                        onClick=${() => library.navTo(0)}>Startordner</button>`}`}
+            <button type="button" class="btn-secondary" disabled=${refreshing || !readIdentity}
+                onClick=${library.refresh}>${refreshing ? 'Lädt…' : 'Aktualisieren'}</button>
+        </nav>
+        ${!state.identity && html`<p class="at-muted">${device.reach === 'Offline'
+            ? 'Lautsprecher offline.' : 'Warte auf den Lautsprecher.'}
+            ${relay && servers.length > 0 && ' Lesen über den anderen Lautsprecher. Wiedergabe gesperrt.'}
+            ${cached && ' Anzeige aus dem Zwischenspeicher.'}</p>`}
+        ${message && html`<p role="status">${message}</p>`}
+        ${busy && html`<p role="status">${refreshing ? 'Medienserver laden…' : 'Einträge laden…'}</p>`}
+        ${error && html`<p role="alert">${error}</p>`}
+        ${!server && !busy && (readIdentity || error) && (servers.length ? html`
+            <ul class="tunein-list at-library-results" tabindex="0" aria-label="Bibliothekseinträge">
+                ${servers.map(srv => html`<li key=${srv.udn} class="tunein-item">
+                    <button type="button" class="at-library-entry" disabled=${!srv.ready}
+                        onClick=${() => library.openServer(srv)}>
+                        <${EntryLabel} tag="span" name=${srv.name || srv.udn}
+                            description=${srv.ready ? '' : 'Nicht verfügbar'} />
+                    </button>
+                </li>`)}
+            </ul>` : !error && html`<p>${relay ? 'Keine passenden Medienserver verfügbar.' : 'Keine Medienserver registriert.'}</p>`)}
+        ${server && html`
+            <nav class="at-library-nav" aria-label="Aktueller Ordner">
+                ${stack.map((frame, i) => i === stack.length - 1
+                    ? html`<strong key=${i} aria-current="location">${frame.label}</strong>`
+                    : html`<button key=${i} type="button" class="btn-secondary" disabled=${refreshing}
+                        onClick=${() => library.navTo(i)}>${frame.label}</button>`)}
+            </nav>
+            ${error && server.ready && (!entries.length || cached) && html`<button type="button" class="btn-secondary"
+                onClick=${() => library.navTo(stack.length - 1)}>Ordner neu laden</button>`}
+            ${entries.length > 0 && html`<label class="at-library-filter">
+                Filtern
+                <input type="search" value=${filter}
+                    onInput=${event => library.setFilter(event.currentTarget.value)} />
+            </label>`}
+            ${playbackReason && html`<p class="at-muted">${playbackReason}</p>`}
+            ${!busy && !error && entries.length === 0 && html`<p>Ordner leer.</p>`}
+            ${entries.length > 0 && visible.length === 0 && html`<p>Keine passenden Einträge.</p>`}
+            <ul class="tunein-list at-library-results" tabindex="0" aria-label="Bibliothekseinträge">
+                ${visible.map((entry, index) => html`<li key=${index} class="tunein-item">
+                    ${entry.isDir ? html`<button type="button" class="at-library-entry"
+                        disabled=${refreshing || cached || !server.ready || !(typeof entry.location === 'string' && entry.location.trim())}
+                        onClick=${() => library.openFolder(entry)}>
+                        <${EntryLabel} tag="span" name=${entry.name} description=${libraryMetadata(entry)} />
+                        <span aria-hidden="true">›</span>
+                    </button>` : html`
+                        <${EntryLabel} name=${entry.name} description=${libraryMetadata(entry)} />
+                        ${entry.playable && typeof entry.location === 'string' && entry.location.trim() && html`
+                            <button type="button" class="tunein-play-btn"
+                                aria-label=${entry.name + ' abspielen · ' + device.name}
+                                disabled=${busy || !state.identity || library.busy() || transportBusy() || Boolean(playbackReason) ||
+                                    Boolean(entry.sourceAccount && entry.sourceAccount !== server.udn + '/0')}
+                                onClick=${() => library.play(entry, transportBusy)}>▶</button>`}
+                    `}
+                </li>`)}
+            </ul>
+            ${entries.length > 0 && html`<div class="library-more">
+                ${entries.length < total && html`<button type="button" class="btn-secondary" disabled=${busy}
+                    onClick=${library.loadMore}>Mehr laden</button>`}
+                <span class="at-muted">${entries.length} von ${total} geladen</span>
+            </div>`}
+        `}
+    </div>`;
+}
 
 export function Library({
     devices,
@@ -425,10 +513,7 @@ export function Library({
                                 onClick=${() => entry.isDir ? browseEntry(entry) : null}
                                 style=${!entry.isDir ? 'cursor:default' : ''}
                             >
-                                <div class="tunein-item-info">
-                                    <span class="tunein-item-name">${entry.name}</span>
-                                    ${entry.type ? html`<span class="tunein-item-desc">${entry.type}</span>` : null}
-                                </div>
+                                <${EntryLabel} name=${entry.name} description=${entry.type} />
                                 ${entry.playable || entry.isDir ? html`
                                     <button
                                         class="tunein-play-btn"
