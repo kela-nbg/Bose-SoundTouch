@@ -205,6 +205,7 @@ function PhysicalPresets({ presets, assignment, onSlot }) {
         <h2>${heading}</h2>
         <div class="at-preset-grid" aria-busy=${Boolean(presets.busy)}>
             ${presets.slots.map(({ id, state, item, active }) => {
+                const stateLabel = { Empty: 'Leer', Unavailable: 'Nicht verfügbar', Unknown: 'Unbekannt' }[state];
                 const art = item && artworkURL({ ContentItem: item });
                 const title = typeof item?.ItemName === 'string' ? item.ItemName : '';
                 const source = typeof item?.Source === 'string' && item.Source ? sourceLabel(item.Source) : '';
@@ -214,14 +215,14 @@ function PhysicalPresets({ presets, assignment, onSlot }) {
                     disabled=${assigning ? !presets.bankReady || presets.busy :
                         state !== 'Ready' || Boolean(presets.reason) || presets.busy || sourceState?.busy}
                     onClick=${() => assigning ? onSlot(id) : !sourceState?.busy && stopLiveState?.selectPreset(id, item)}>
-                    <span class="at-muted">Preset ${id}</span>
+                    <span class="at-muted at-preset-number">Preset ${id}</span>
                     <span class="at-preset-media" aria-hidden="true">
                         ${art ? html`<img class="at-preset-art" src=${art} alt="" referrerpolicy="no-referrer" />`
                             : source && html`<${SourceIcon} source=${item.Source} className="at-icon" />`}
                     </span>
                     <strong class="at-preset-text" title=${title || undefined}>${title}</strong>
-                    <span class="at-preset-text" title=${source || undefined}>${source}</span>
-                    <span class="at-preset-text">${state !== 'Ready' && state}</span>
+                    <span class="at-preset-text at-preset-source" title=${source || undefined}>${source}</span>
+                    <span class="at-preset-text at-preset-state" title=${stateLabel}>${stateLabel}</span>
                     <span class="at-preset-active">${active && 'Aktiv'}</span>
                 </button>`;
             })}
@@ -233,34 +234,36 @@ function PhysicalPresets({ presets, assignment, onSlot }) {
 
 function MusicSources({ device, items }) {
     const { otherItems, ...radioSource } = internetRadioSource(device, items);
-    return html`<section class="at-panel">
-        <h2>Quellen</h2>
-        ${!items ? html`<p class="at-muted">Quellenstatus unbekannt.</p>` :
-            items.length === 0 ? html`<p class="at-muted">Keine Quellen gemeldet.</p>` :
-                otherItems.filter(item => item.available && item.route?.id === 'library')
-                    .map(({ key, type, name, route, active }) => html`
-                        <a class="at-row at-source-row" key=${key} href=${sourcePath(device.id, route.id)}>
-                            <${SourceIcon} source=${type} className="at-icon" />
-                            <span>${name || sourceLabel(type)}</span>
-                            ${active && html`<span>Aktiv</span>`}
-                            <span aria-hidden="true">→</span>
-                        </a>`)}
-        ${dedicatedSources.map(page => html`<a class="at-row at-source-row" key=${page.id}
-            href=${sourcePath(device.id, page.id)}>
-            <${SourceIcon} source=${page.type} className="at-icon" />
-            <span>${page.name}</span><span aria-hidden="true">→</span>
-        </a>`)}
-        <a class="at-row at-source-row" href=${radioSource.href}>
-            <${SourceIcon} source="RADIO_BROWSER" className="at-icon" />
-            <span>${radioSource.name}</span>
-            ${radioSource.active && html`<span>Aktiv</span>`}
-            <span aria-hidden="true">→</span>
-        </a>
-        ${!items?.some(item => item.available && item.route?.id === 'library') && html`
-            <a class="at-row at-source-row" href=${sourcePath(device.id, 'library')}>
-                <${SourceIcon} source="STORED_MUSIC" className="at-icon" />
-                <span>Musikbibliothek</span><span aria-hidden="true">→</span>
-            </a>`}
+    return html`<section class="at-panel at-detail-sources">
+        <h2 id="at-sources-heading">Quellen</h2>
+        <div class="at-source-list" tabindex="0" role="region" aria-labelledby="at-sources-heading">
+            ${!items ? html`<p class="at-muted">Quellenstatus unbekannt.</p>` :
+                items.length === 0 ? html`<p class="at-muted">Keine Quellen gemeldet.</p>` :
+                    otherItems.filter(item => item.available && item.route?.id === 'library')
+                        .map(({ key, type, name, route, active }) => html`
+                            <a class="at-row at-source-row" key=${key} href=${sourcePath(device.id, route.id)}>
+                                <${SourceIcon} source=${type} className="at-icon" />
+                                <span>${name || sourceLabel(type)}</span>
+                                ${active && html`<span>Aktiv</span>`}
+                                <span aria-hidden="true">→</span>
+                            </a>`)}
+            ${dedicatedSources.map(page => html`<a class="at-row at-source-row" key=${page.id}
+                href=${sourcePath(device.id, page.id)}>
+                <${SourceIcon} source=${page.type} className="at-icon" />
+                <span>${page.name}</span><span aria-hidden="true">→</span>
+            </a>`)}
+            <a class="at-row at-source-row" href=${radioSource.href}>
+                <${SourceIcon} source="RADIO_BROWSER" className="at-icon" />
+                <span>${radioSource.name}</span>
+                ${radioSource.active && html`<span>Aktiv</span>`}
+                <span aria-hidden="true">→</span>
+            </a>
+            ${!items?.some(item => item.available && item.route?.id === 'library') && html`
+                <a class="at-row at-source-row" href=${sourcePath(device.id, 'library')}>
+                    <${SourceIcon} source="STORED_MUSIC" className="at-icon" />
+                    <span>Musikbibliothek</span><span aria-hidden="true">→</span>
+                </a>`}
+        </div>
     </section>`;
 }
 
@@ -293,9 +296,11 @@ function Overview() {
 function Detail({ device, transports }) {
     const content = detail?.cardId === device.id ? detail : null;
     return html`<h1>${device.name}</h1>
-        <p class="at-device-status"><${Reachability} device=${device} /></p>
-        <${Multiroom} />
-        <p class="at-context">Gruppenrolle · ${{ Leader: 'Führt', Member: 'Mitglied', Standalone: 'Einzeln' }[content?.role] || 'Unbekannt'}</p>
+        <div class="at-detail-status">
+            <p class="at-device-status"><${Reachability} device=${device} /></p>
+            <${Multiroom} />
+            <p class="at-context">Gruppenrolle · ${{ Leader: 'Führt', Member: 'Mitglied', Standalone: 'Einzeln' }[content?.role] || 'Unbekannt'}</p>
+        </div>
         <div class="at-grid">
             <section class="at-panel">
                 <h2>Wiedergabe</h2>
@@ -309,7 +314,7 @@ function Detail({ device, transports }) {
 
 function SourceControls({ device, transports }) {
     return html`<details class="at-panel at-library-controls">
-        <summary>Lautsprechersteuerung</summary>
+        <summary>Wiedergabe &amp; Lautstärke</summary>
         <${Playback} device=${device} />
         <${Controls} device=${device} transports=${transports} />
     </details>`;
@@ -411,14 +416,14 @@ function Prototype() {
     const missingDevice = route.level === 0 &&
         location.hash.startsWith('#/devices/');
 
-    return html`<div class="at-preview" lang="de">
+    return html`<div class="at-preview" data-level=${route.level || undefined} lang="de">
         <header class="at-header">
             <div class="at-shell at-topbar">
                 <strong>AfterTouch</strong>
                 <span class="at-badge">Vorschau</span>
             </div>
         </header>
-        <main class="at-shell" id="at-page" tabindex="-1">
+        <main class="at-shell" id="at-page" tabindex="-1" onScrollCapture=${route.source?.id === 'library' ? recordScroll : undefined}>
             ${route.level > 0 && html`<a class="at-back" href=${route.back}>
                 ← ${route.level === 1 ? 'Geräte' : route.device.name}
             </a>`}
@@ -426,11 +431,11 @@ function Prototype() {
             ${route.level === 0 && html`<${Overview} />`}
             ${route.level === 1 && html`<${Detail} device=${route.device} transports=${transports} />`}
             ${route.level === 2 && html`
-                <p class="at-context">${route.device.name} · <${Reachability} device=${route.device} /></p>
+                <p class="at-context at-source-context"><span class="at-source-device">${route.device.name} · </span><${Reachability} device=${route.device} /></p>
                 <h1>${route.source.name}</h1>
                 ${route.source.id === 'library' ? html`
                     <${SourceControls} device=${route.device} transports=${transports} />
-                    <section class="at-panel">
+                    <section class="at-panel at-library-panel">
                         <${DeviceLibrary} library=${library} device=${route.device}
                             playbackReason=${libraryPlaybackReason(route.device)} transportBusy=${transportBusy} />
                     </section>` : radioView ? html`
@@ -446,9 +451,8 @@ function showRoute() {
     render(html`<${Prototype} />`, root);
     const state = library.state();
     if (restoreScroll && state && !state.loading && !state.refreshing) {
-        const y = restoreScroll;
+        scrollLibrary(restoreScroll);
         restoreScroll = 0;
-        window.scrollTo(0, y);
     }
 }
 
@@ -467,8 +471,17 @@ function detailId() {
 const libraryHistory = createLibraryHistory(history, Date.now().toString(36));
 let restoreScroll = 0;
 
+function scrollLibrary({ page = 0, results = 0 } = {}) {
+    window.scrollTo(0, page);
+    const list = root.querySelector('.at-library-results');
+    if (list) list.scrollTop = results;
+}
+
 function recordScroll() {
-    if (!restoreScroll) libraryHistory.recordScroll(window.scrollY);
+    if (restoreScroll) return;
+    const page = window.scrollY;
+    const results = root.querySelector('.at-library-results')?.scrollTop || 0;
+    libraryHistory.recordScroll(page || results ? { page, results } : 0);
 }
 
 function onLibraryNavigate(deviceId, navigation, replace) {
@@ -476,7 +489,7 @@ function onLibraryNavigate(deviceId, navigation, replace) {
     libraryHistory.write(deviceId, navigation, replace);
     if (!replace) {
         restoreScroll = 0;
-        window.scrollTo(0, 0);
+        scrollLibrary();
     }
 }
 
@@ -494,7 +507,7 @@ function onRouteChange(force = false) {
     }
     showRoute();
     document.getElementById('at-page').focus({ preventScroll: true });
-    if (!scroll) window.scrollTo(0, 0);
+    if (!scroll) scrollLibrary();
 }
 
 let previousScrollRestoration;

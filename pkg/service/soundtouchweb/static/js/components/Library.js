@@ -43,7 +43,7 @@ export function DeviceLibrary({ library, device, playbackReason, transportBusy }
         ${busy && html`<p role="status">${refreshing ? 'Medienserver laden…' : 'Einträge laden…'}</p>`}
         ${error && html`<p role="alert">${error}</p>`}
         ${!server && !busy && (readIdentity || error) && (servers.length ? html`
-            <ul class="tunein-list">
+            <ul class="tunein-list at-library-results" tabindex="0" aria-label="Bibliothekseinträge">
                 ${servers.map(srv => html`<li key=${srv.udn} class="tunein-item">
                     <button type="button" class="at-library-entry" disabled=${!srv.ready}
                         onClick=${() => library.openServer(srv)}>
@@ -62,14 +62,14 @@ export function DeviceLibrary({ library, device, playbackReason, transportBusy }
             ${error && server.ready && (!entries.length || cached) && html`<button type="button" class="btn-secondary"
                 onClick=${() => library.navTo(stack.length - 1)}>Ordner neu laden</button>`}
             ${entries.length > 0 && html`<label class="at-library-filter">
-                Geladene Einträge filtern
+                Filtern
                 <input type="search" value=${filter}
                     onInput=${event => library.setFilter(event.currentTarget.value)} />
             </label>`}
             ${playbackReason && html`<p class="at-muted">${playbackReason}</p>`}
             ${!busy && !error && entries.length === 0 && html`<p>Ordner leer.</p>`}
             ${entries.length > 0 && visible.length === 0 && html`<p>Keine passenden Einträge.</p>`}
-            <ul class="tunein-list">
+            <ul class="tunein-list at-library-results" tabindex="0" aria-label="Bibliothekseinträge">
                 ${visible.map((entry, index) => html`<li key=${index} class="tunein-item">
                     ${entry.isDir ? html`<button type="button" class="at-library-entry"
                         disabled=${refreshing || cached || !server.ready || !(typeof entry.location === 'string' && entry.location.trim())}

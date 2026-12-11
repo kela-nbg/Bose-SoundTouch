@@ -140,7 +140,7 @@ test('T05–T07 Back and Forward restore device, server, opaque folder and saved
     route.enter(hash, 'one');
     await f.start();
     assert.equal(index, 0, 'auto-open replaces the initial entry');
-    route.recordScroll(380);
+    route.recordScroll({ page: 380, results: 160 });
     await f.library.openFolder(folder);
     const child = states[1].atLibrary;
     assert.equal(child.deviceId, 'one');
@@ -150,7 +150,7 @@ test('T05–T07 Back and Forward restore device, server, opaque folder and saved
 
     index--;
     const back = route.enter(hash, 'one');
-    assert.equal(back.scroll, 380);
+    assert.deepEqual(back.scroll, { page: 380, results: 160 });
     await f.library.restore(back.entry.navigation);
     assert.equal(f.calls.at(-1)[2].location, '');
     index++;

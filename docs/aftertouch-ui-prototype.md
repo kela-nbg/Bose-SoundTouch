@@ -636,13 +636,31 @@ Lesevorgänge beschränkt. `make test-frontend` lief vor Block C erfolgreich.
 
 ## AT-09 C · Mobile Konsolidierung
 
-Die Vorschau verwendet bei schmalen Viewports kompaktere Abstände, kleinere
-Preset-Kacheln und kürzere deutsche Navigations- und Aktionslabels. Die
-Bedienelemente behalten sichtbaren Tastaturfokus und mindestens 44 px
-Eingabehöhe. Der gerätegebundene Player samt Status, Lautstärke und
-Befehlslogik wird auf den bestehenden Detail- und Quellseiten weiterverwendet.
-Die lokale Verifikation prüft die Komponenten und ihre Struktur. Layout,
-Touch-Verhalten, VoiceOver und Kontrast in iOS Safari sind vor Ort zu prüfen.
+Die Review-Nacharbeit gilt für Geräte- und Quellunterseiten unter
+46 rem. Jans abgenommene Übersicht verwendet weiterhin ihre bestehenden
+Karten, Abstände und Gruppenaktionen. Auf den Unterseiten teilen sich
+Erreichbarkeit und Gruppenkontext eine Zeile, soweit der Platz reicht.
+Die gleich großen Presets bleiben im Raster aus drei Spalten und zwei Zeilen.
+Artwork und Slotnummer teilen sich eine Zeile mit der sichtbaren Markierung
+„Aktiv“. Titel und Status können visuell gekürzt werden. Das bestätigte Preset
+behält Akzent und `aria-current`.
+
+Die Detail-Quellenliste sowie Radio- und Bibliotheksergebnisse haben auf
+schmalen Ansichten eigene fokussierbare Scrollbereiche. Die Bibliothek
+speichert die Position der Ergebnisliste zusammen mit der bisherigen
+Seitenposition für Zurück und Vorwärts. Bei langen Meldungen oder tiefen
+Ordnerpfaden kann die Seite zusätzlich scrollen. Player und Befehlslogik
+bleiben gerätegebunden. Die mobilen CSS-Regeln setzen für die zentralen
+Bedienelemente mindestens 44 CSS-Pixel Höhe und behalten den Fokusrahmen.
+
+Vor und nach der Nacharbeit meldete `make test-frontend` 32 bestandene
+Dateisuiten. Geprüft wurden unter anderem die Preset-Struktur und die
+Speicherung beider Scrollpositionen im simulierten Bibliotheksverlauf.
+Chromium konnte in der lokalen Sandbox wegen gesperrter Socket-Operationen
+nicht starten. Es gibt deshalb keine gemessenen Viewport- oder Kachelhöhen.
+Ob normale Gerätedetails auf einem kleinen iPhone ohne Seitenscrollen
+passen, bleibt ebenso offen wie die gerenderte Größe der Touch-Ziele,
+Touch-Verhalten, VoiceOver und Kontrast in iOS Safari.
 
 Zwei Abweichungen vom AT-09-Ziel bleiben bis zu Jans Entscheidung offen.
 

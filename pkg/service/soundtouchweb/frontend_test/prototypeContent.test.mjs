@@ -288,6 +288,9 @@ test('Review · fixed tile tracks, full text labels and confirmed-only accent', 
     ]);
     const presets = app.slice(app.indexOf('function PhysicalPresets'), app.indexOf('function MusicSources'));
     assert.match(css, /\.at-preset\s*\{[^}]*grid-template-rows: 1\.25em 3rem repeat\(4, 1\.25em\)/);
+    assert.match(app, /data-level=\$\{route\.level \|\| undefined\}/);
+    assert.match(css, /\[data-level\] \.at-preset\s*\{[^}]*grid-template-rows: repeat\(4, 1\.25em\)/);
+    assert.match(css, /\.at-preset\s*\{[^}]*min-height: 44px/);
     assert.match(css, /\.at-preset-text\s*\{[^}]*overflow: hidden;[^}]*text-overflow: ellipsis;[^}]*white-space: nowrap/);
     assert.match(presets, /<strong class="at-preset-text" title=\$\{title \|\| undefined\}>\$\{title\}<\/strong>/);
     assert.match(presets, /<span class="at-preset-media" aria-hidden="true">/);
