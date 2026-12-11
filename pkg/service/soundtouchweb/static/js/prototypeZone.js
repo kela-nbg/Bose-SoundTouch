@@ -31,7 +31,7 @@ export function pairZoneRead(data, targets, index) {
     const member = targets[1 - leaderIndex];
     const matches = (entry, target) => entry?.kind === 'speaker' &&
         entry.controlId === decodeURIComponent(target.id) &&
-        entry.hardwareId === target.hardwareId && entry.deviceIds?.length === 1 &&
+        entry.hwId === target.hardwareId && entry.deviceIds?.length === 1 &&
         Array.isArray(entry.deviceIds) && entry.deviceIds[0] === target.hardwareId &&
         entry.available === true && entry.connectivity === 'online';
     if (data.masterIp === decodeURIComponent(leader.id) && matches(data.master, leader) &&
