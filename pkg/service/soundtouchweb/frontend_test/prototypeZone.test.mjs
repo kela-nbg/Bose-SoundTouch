@@ -15,7 +15,7 @@ const makeTarget = (index, status = playing) => ({
     id: encodeURIComponent(ids[index]), hardwareId: hardware[index], identity: String(index), status,
 });
 const speaker = index => ({
-    kind: 'speaker', hardwareId: hardware[index], controlId: ids[index], deviceIds: [hardware[index]],
+    kind: 'speaker', hwId: hardware[index], controlId: ids[index], deviceIds: [hardware[index]],
     connectivity: 'online', available: true,
 });
 const standalone = {
