@@ -15,11 +15,10 @@ export const devices = [
     { id: 'wireless-link', name: 'SoundTouch Wireless Link' },
 ];
 
-const configurationKey = 'aftertouch.prototype.hardwareIds';
-
 export function readPrototypeConfig(browser) {
     try {
-        return JSON.parse(browser.sessionStorage.getItem(configurationKey));
+        const element = browser.document.getElementById('aftertouch-device-config');
+        return element ? JSON.parse(element.textContent) : null;
     } catch {
         return null;
     }

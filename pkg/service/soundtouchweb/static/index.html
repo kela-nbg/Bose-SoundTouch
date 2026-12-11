@@ -43,8 +43,11 @@
     <body>
         <div id="app"></div>
         <p style="display:none">Bose SoundTouch Toolkit</p>
+        <script type="application/json" id="aftertouch-device-config">null</script>
         <script>
-            var preview = new URLSearchParams(location.search).get('ui') === 'prototype';
+            var ui = new URLSearchParams(location.search).get('ui');
+            var preview = ui === 'prototype' || (ui === null &&
+                document.getElementById('aftertouch-device-config').textContent !== 'null');
             if (preview) {
                 var previewStyles = document.createElement('link');
                 previewStyles.rel = 'stylesheet';

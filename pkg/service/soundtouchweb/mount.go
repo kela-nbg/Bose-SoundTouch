@@ -1,9 +1,14 @@
 package soundtouchweb
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"io/fs"
 	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/gesellix/bose-soundtouch/pkg/discovery"
@@ -247,9 +252,42 @@ func (app *WebApp) Mount(r chi.Router, discoveryService *discovery.UnifiedDiscov
 	})
 }
 
+type prototypeDeviceConfig struct {
+	SoundTouch10 string `json:"soundtouch-10"`
+	WirelessLink string `json:"wireless-link"`
+}
+
+func readPrototypeDeviceConfig(dataDir string) *prototypeDeviceConfig {
+	data, err := os.ReadFile(filepath.Join(dataDir, "aftertouch-devices.json"))
+	if err != nil {
+		return nil
+	}
+
+	var config prototypeDeviceConfig
+	if err := json.Unmarshal(data, &config); err != nil {
+		return nil
+	}
+	config.SoundTouch10 = strings.TrimSpace(config.SoundTouch10)
+	config.WirelessLink = strings.TrimSpace(config.WirelessLink)
+	if config.SoundTouch10 == "" || config.WirelessLink == "" || config.SoundTouch10 == config.WirelessLink {
+		return nil
+	}
+	return &config
+}
+
 func (app *WebApp) serveIndex(w http.ResponseWriter, _ *http.Request) {
 	data, _ := StaticFS.ReadFile("static/index.html")
+	dataDir := os.Getenv("DATA_DIR")
+	if dataDir == "" {
+		dataDir = "data"
+	}
 
-	w.Header().Set("Content-Type", "text/html")
+	// json.Marshal escapes HTML-significant characters for the inline JSON.
+	config, _ := json.Marshal(readPrototypeDeviceConfig(dataDir))
+	data = bytes.Replace(data, []byte(`id="aftertouch-device-config">null</script>`),
+		[]byte(`id="aftertouch-device-config">`+string(config)+`</script>`), 1)
+
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(data)
 }
