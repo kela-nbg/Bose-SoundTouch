@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
+import { createPrototypeRadio } from '../static/js/prototypeRadio.js';
 import { readPrototypeConfig, sources, startPrototypeLiveState } from '../static/js/prototypeData.js';
 import { devicePath, resolveRoute, sourcePath } from '../static/js/prototypeNavigation.mjs';
 
@@ -19,6 +20,7 @@ const hooks = registerHooks({
 });
 globalThis.document = { getElementById: () => null };
 const { mergeDevicesSnapshot, mergeStatusUpdate } = await import('../static/js/app.js');
+const { transportActions } = await import('../static/js/prototypeControls.js');
 delete globalThis.document;
 hooks.deregister();
 
@@ -44,6 +46,7 @@ function deferred() {
 function harness(t, options = {}) {
     const sockets = [];
     const snapshots = [];
+    let latestControls;
     const calls = [];
     const timers = new Map();
     const document = new EventTarget();
@@ -73,7 +76,10 @@ function harness(t, options = {}) {
     const stop = startPrototypeLiveState({
         config: options.config === undefined ? config : options.config,
         mergeDevicesSnapshot, mergeStatusUpdate, browser,
-        onChange: state => snapshots.push(state),
+        onChange(state, controls) {
+            snapshots.push(state);
+            latestControls = controls;
+        },
         readAPI: options.useRealAPI ? undefined : {
             devices() {
                 calls.push('devices');
@@ -90,6 +96,7 @@ function harness(t, options = {}) {
         sockets, snapshots, calls, timers, stop,
         get ws() { return sockets.at(-1); },
         get state() { return snapshots.at(-1); },
+        get controls() { return latestControls; },
         visibility(value) {
             document.visibilityState = value;
             document.dispatchEvent(new Event('visibilitychange'));
@@ -199,8 +206,12 @@ test('T07: reconnect marks data stale, backs off and accepts a new epoch', t => 
 
 test('T08: visible resync reuses the socket and rejects an overtaken foreground read', async t => {
     const foreground = deferred();
+    const refreshed = deferred();
     let reads = 0;
-    const live = harness(t, { devices: () => ++reads === 1 ? Promise.resolve(ok(both())) : foreground.promise });
+    const live = harness(t, {
+        devices: () => [Promise.resolve(ok(both())), foreground.promise, refreshed.promise][reads++],
+    });
+    live.ws.snapshot(both());
     await flush();
     live.visibility('hidden');
     assert.equal(reads, 1);
@@ -211,6 +222,12 @@ test('T08: visible resync reuses the socket and rejects an overtaken foreground 
     await flush();
     assert.equal(live.state.devices[0].playback.title, 'New event');
     assert.equal(live.state.devices[1].reach, 'Online');
+    assert.equal(live.controls[0].target, null);
+    assert.equal(reads, 3);
+    refreshed.resolve(ok(both()));
+    await flush();
+    assert.equal(live.controls[0].target?.status.revision, 3);
+    assert.equal(live.controls[1].target?.status.revision, 1);
     let foregroundReads = 0;
     const foregroundOnly = harness(t, {
         devices: async () => ++foregroundReads === 1 ? ok(both()) : ok({}),
@@ -347,4 +364,42 @@ test('T15: the default HTML entry point loads only the default app', async () =>
         });
         assert.deepEqual(assets, expected);
     }
+});
+
+test('E06/E13: browsing radio preserves the shared DLNA player and accepts external playback and volume', async t => {
+    const live = harness(t);
+    const playing = {
+        Source: 'STORED_MUSIC', PlayStatus: 'PLAY_STATE', Track: 'DLNA track',
+    };
+    live.ws.snapshot(both(status(1, { nowPlayingRevision: 1, nowPlaying: playing, volume: { ActualVolume: 12 } })));
+    await flush();
+    const cardId = live.state.devices[0].id;
+    const radio = createPrototypeRadio({
+        getContext: () => ({
+            provider: 'tunein',
+            device: { ...live.state.devices[0], ...live.controls[0] },
+        }),
+        api: {
+            tuneInBrowse: async () => ok({ bmx_sections: [{ items: [{ name: 'Local' }] }] }),
+        },
+        onChange() {},
+    });
+    const route = resolveRoute(sourcePath(cardId, 'radio'), live.state.devices, sources);
+    assert.equal(route.device.id, cardId);
+    radio.sync();
+    await radio.browse();
+    assert.equal(radio.state().sections[0].items[0].name, 'Local');
+    assert.equal(live.state.devices[0].playback.title, 'DLNA track');
+    assert.equal(transportActions(live.controls[0].target).toggle?.action, 'pause');
+
+    live.ws.delta(status(2, {
+        nowPlayingRevision: 2,
+        nowPlaying: { ...playing, PlayStatus: 'PAUSE_STATE', TrackID: 'dlna-1' },
+        volume: { ActualVolume: 33 },
+    }));
+    radio.sync();
+    assert.equal(live.state.devices[0].playback.volume, 33);
+    assert.equal(transportActions(live.controls[0].target).toggle?.action, 'play');
+    assert.equal(radio.state().sections[0].items[0].name, 'Local');
+    assert.ok(live.calls.every(call => ['devices', 'control%20%231', 'other'].includes(call)));
 });

@@ -245,20 +245,20 @@ export function PrototypeRadioBrowser({ radio, device, reason, transportBusy, st
             event.preventDefault();
             radio.search(view.query);
         }}>
-            <input type="search" aria-label=${'Search ' + view.provider.name} value=${view.query}
+            <input type="search" aria-label=${view.provider.name + ' durchsuchen'} value=${view.query}
                 onInput=${event => radio.setQuery(event.currentTarget.value)} />
-            <button type="submit" disabled=${!view.query.trim()}>Search</button>
-            ${tuneIn && html`<button type="button" onClick=${() => radio.browse()}>Browse categories</button>`}
+            <button type="submit" disabled=${!view.query.trim()}>Suchen</button>
+            ${tuneIn && html`<button type="button" onClick=${() => radio.browse()}>Kategorien</button>`}
         </form>
-        ${view.stack.length > 1 && html`<nav class="at-radio-toolbar" aria-label="TuneIn categories">
+        ${view.stack.length > 1 && html`<nav class="at-radio-toolbar" aria-label="TuneIn-Kategorien">
             ${view.stack.map((frame, index) => index === view.stack.length - 1
                 ? html`<span aria-current="location">${frame.label}</span>`
                 : html`<button type="button" onClick=${() => radio.navTo(index)}>${frame.label}</button>`)}
         </nav>`}
-        <p class="at-muted">Favorites are unavailable. This service cannot read your saved stations.</p>
+        <p class="at-muted">Favoriten fehlen. Der Dienst kann gespeicherte Sender nicht abrufen.</p>
         ${reason && html`<p class="at-muted">${reason}</p>`}
-        <p role="status">${view.loading ? 'Loading…' : view.error || view.message ||
-            (view.stack.length > 0 && view.sections.every(section => !section.items.length && !section.cursor) ? 'No results.' : '')}</p>
+        <p role="status">${view.loading ? 'Lädt…' : view.error || view.message ||
+            (view.stack.length > 0 && view.sections.every(section => !section.items.length && !section.cursor) ? 'Keine Ergebnisse.' : '')}</p>
         ${view.sections.map(section => html`<div>
             ${section.name && html`<h3>${section.name}</h3>`}
             <ul class="at-radio-list">
@@ -269,19 +269,19 @@ export function PrototypeRadioBrowser({ radio, device, reason, transportBusy, st
                         <${StationDescription} item=${item} />
                         <div class="at-radio-toolbar">
                             ${canBrowse && html`<button type="button" disabled=${view.loading}
-                                onClick=${() => radio.open(item)}>Open category</button>`}
+                                onClick=${() => radio.open(item)}>Öffnen</button>`}
                             ${content ? html`<button type="button"
-                                aria-label=${'Play ' + item.name + ' on ' + device.name}
+                                aria-label=${item.name + ' abspielen · ' + device.name}
                                 disabled=${Boolean(reason) || view.loading || radio.busy() || transportBusy()}
-                                onClick=${() => radio.play(item, transportBusy)}>Play</button>`
-                                : !canBrowse && html`<span class="at-muted">Playback unavailable</span>`}
+                                onClick=${() => radio.play(item, transportBusy)}>Abspielen</button>`
+                                : !canBrowse && html`<span class="at-muted">Wiedergabe nicht verfügbar</span>`}
                             ${content && stationActions?.(item, content)}
                         </div>
                     </li>`;
                 })}
             </ul>
             ${section.cursor && html`<button type="button" disabled=${view.loading}
-                onClick=${() => radio.loadMore(section)}>Load more</button>`}
+                onClick=${() => radio.loadMore(section)}>Mehr laden</button>`}
         </div>`)}
     </section>`;
 }

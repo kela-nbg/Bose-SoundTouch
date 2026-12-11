@@ -226,6 +226,7 @@ export function startPrototypeLiveState({
     let message = 'Loading devices…';
     let stopped = false;
     let snapshotGeneration = 0;
+    let inventoryRequest;
     let zoneKey;
     let zoneReads = [];
     let controls = [];
@@ -370,6 +371,8 @@ export function startPrototypeLiveState({
     }
 
     async function resync() {
+        if (stopped) return;
+        const request = inventoryRequest = {};
         const generation = ++snapshotGeneration;
         try {
             const response = await readAPI.devices();
@@ -382,6 +385,13 @@ export function startPrototypeLiveState({
             stale = hasInventory;
             message = 'Device API unavailable.';
             publish();
+        } finally {
+            // A device delta can invalidate a foreground inventory read but
+            // cannot revalidate the other speaker. Read again after it settles.
+            if (!stopped && inventoryRequest === request && generation !== snapshotGeneration &&
+                !commandFresh && liveReady && browser.document.visibilityState === 'visible') {
+                resync();
+            }
         }
     }
 

@@ -405,7 +405,7 @@ test('T19: overview is read-only and detail retains accessible prototype control
     assert.match(overview, /<\$\{Reachability\}/);
     assert.match(overview, /<\$\{Playback\}/);
     assert.match(overview, /confirmedVolume\(device.target\)/);
-    assert.match(overview, /Confirmed volume .*Unavailable/);
+    assert.match(overview, /Bestätigte Lautstärke .*Nicht verfügbar/);
     assert.match(overview, /<a class="at-row" href=\$\{devicePath/);
     assert.doesNotMatch(overview, /<\$\{Controls\}|<(?:button|input)\b|on(?:Click|Input|Change)=/);
     assert.match(detail, /<\$\{Controls\}/);
@@ -413,7 +413,7 @@ test('T19: overview is read-only and detail retains accessible prototype control
         assert.match(app, new RegExp("^    " + label + ": 'M", 'm'));
         assert.ok(controls.includes("'" + label + "'"), label);
     }
-    assert.match(controls, /aria-label=\$\{label \+ .*device.name\}/);
+    assert.match(controls, /aria-label=\$\{controlLabels\[label\] \+ .*device.name\}/);
     assert.match(controls, /aria-busy=\$\{Boolean\(busy\)\}/);
     assert.match(controls, /disabled=\$\{!actions\[name\] \|\| !transport \|\| busy\}/);
     assert.match(controls, /<svg [^>]+aria-hidden="true" focusable="false"/);

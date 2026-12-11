@@ -568,3 +568,119 @@ and the existing physical preset flow remain available.
 The runner checked Bluetooth first, Bluetooth and Spotify together, then all
 three blocks with the frontend regression suite. The runner performed no
 live probes or speaker operations.
+
+## AT-09 A · Architekturprüfung
+
+- Der Einstieg `/app/` lädt die Standardoberfläche. Nur `?ui=prototype`
+  aktiviert die Vorschau. Die Hardware-IDs kommen aus dem Session Storage
+  und dienen der Zuordnung, nicht der Autorisierung. Der Browser verwendet
+  die bestehende Service-API und den Socket derselben Origin. Die Prüfung
+  von Zugriffsschutz und Provider-Weiterleitung auf dem Server bleibt Teil
+  der Zielumgebungsabnahme.
+- Der Socket hält einen Reconnect-Timer mit Backoff. Beim Verlassen der Seite
+  werden Socket, Timer und Sichtbarkeits-, Verlauf- und Scroll-Listener der
+  aktiven Instanz abgebaut. `pageshow` startet die Instanz erneut. Epoch,
+  Revision und Sitzungskontext schützen vor verspäteten Antworten. Inventar-
+  und manche Zonen-/Provider-Reads können im Browser weiterlaufen, wenn ihr
+  Ergebnis bereits verworfen wird. Die Frist eines UI-Reads beendet die
+  HTTP-Anfrage nur dort, wo die API ein Abbruchsignal übernimmt.
+- Beim Vordergrund-Resync konnte ein Socket-Delta die HTTP-Antwort entwerten
+  und die Steuerungen bis zum nächsten vollständigen Snapshot sperren. Nach
+  einer überholten Antwort liest die noch aktive sichtbare Instanz erneut,
+  solange ihr Socket ein Inventar geliefert hat und die Steuerungen noch auf
+  das vollständige Inventar warten. Das aktuelle Delta bleibt erhalten.
+- Schreibpfade prüfen Geräteidentität und je nach Aktion Quelle, Zone und
+  Readback. Ungruppieren verwendet die gezielte Geräteentfernung. Das
+  physische Preset-Speichern erfordert den Nachweis einer isolierten Registry.
+  Vorprüfung und Schreiben sind getrennte Serviceoperationen. Zwischen
+  ihnen kann ein anderer Controller den Zustand ändern. Bei offener
+  Schreibanfrage bleiben Guards innerhalb ihrer laufenden Instanz bestehen.
+  Ein Reload startet eine neue Instanz und kann einen serverseitig bereits
+  angenommenen Auftrag weder abbrechen noch zuverlässig erkennen.
+- Texte werden als Template-Werte gerendert. Artwork kann abhängig von den
+  gelieferten URLs vom Browser extern geladen werden. Die lokale Prüfung hat
+  weder Artwork noch Provider geladen. Authentifizierung, TLS, Firmware,
+  Provider-Verfügbarkeit und die Wirkung physischer Befehle wurden nicht
+  live geprüft.
+
+## AT-09 B · Gesamtabnahme
+
+Die Dateinamen in der Matrix bezeichnen die lokalen `*.test.mjs`-Suiten in
+`pkg/service/soundtouchweb/frontend_test`. „Simuliert“ umfasst Controller,
+Testdaten und Strukturprüfungen. Für AT-09 gab es keine Live-Ausführung. Die
+früheren Live-Beobachtungen unter AT-07/08 bleiben auf die dort beschriebenen
+Lesevorgänge beschränkt. `make test-frontend` lief vor Block C erfolgreich.
+
+| Fall | Simuliert | Live offen oder technisch nicht unterstützt |
+| --- | --- | --- |
+| E01 Übersicht, Status, Lautstärke | `prototypeLiveState` T01–T03, T10–T11 und `prototypeControls` T19 prüfen Karten, Werte und Detailgrenze. | Beide Geräte im Browser. |
+| E02 Preset und zurück | `prototypeContent` T11–T15 prüft Auswahl und Rückmeldung. `prototypeNavigation` prüft Rückwege. | Durchgängiger Ablauf mit physischem Preset und Browser-Zurück. |
+| E03 Radio und Favorit | `prototypeRadio` T01–T05 prüft Suche, Browse und Start. | Radiowiedergabe live offen. Favoritenliste, verifizierbares Hinzufügen/Löschen und Persistenz nicht unterstützt. |
+| E04 Radiopreset speichern, danach spielen | `prototypeRadio` T11–T16 prüft Speichern und Bank-Readback. `prototypeContent` T11–T12 prüft Presetauswahl separat. | Durchgängige Sequenz offen. Speichern setzt isolierte Ein-Geräte-Registry voraus. |
+| E05 DLNA-Album, dann Wiedergabe | `prototypeLibrary` T11–T12 prüft Albumordner und separat abspielbaren Eintrag. | Gerät und Medienserver offen. Abspielen eines Ordners ohne abspielbaren Eintrag nicht unterstützt. |
+| E06 Radio-Browse während DLNA | `prototypeLiveState` E06/E13 verbindet Route, Radio-Browse und gemeinsame Playback-Daten. | Browser-Ablauf mit laufendem DLNA. |
+| E07 Quellnavigation | `prototypeNavigation` und `prototypeSources` prüfen gerätegebundene Routen und passives Öffnen. | Quellen im Browser und Geräteverfügbarkeit. |
+| E08 Gruppieren, Play, Einzellautstärke | `prototypeZone` T05/T19 und `prototypeControls` T08/T14/T16 prüfen Add, Leader-Transport und direkte Volumenziele. | Durchgängiger Zwei-Geräte-Ablauf und passende Quelle. |
+| E09 Auflösen, getrennt steuern | `prototypeZone` T06/T19 und `prototypeControls` T02/T08 prüfen gezieltes Remove und Einzelaktionen. | Beide Geräte nach Remove unabhängig bedienen. |
+| E10 Details wechseln | `prototypeLiveState` T04, `prototypeNavigation` und `prototypeRadio` T22 prüfen Zuordnung und verspätete Ergebnisse. | Schneller Wechsel im Browser. |
+| E11 Reload | `prototypeZone` T18 prüft alte Vorprüfung und frische Instanz ohne Replay. | Echter Reload und erneutes Lesen beider Geräte. |
+| E12 iOS-Vordergrund | `prototypeLiveState` T08 simuliert Visibility und überholte Antwort. | Safari auf physischem iPhone inklusive Hintergrunddauer und Wiederaufnahme. |
+| E13 Externe Lautstärke/Wiedergabe | `prototypeLiveState` E06/E13 speist ein Delta für Lautstärke und Pause ein. | Zweiter Controller und reale Events. |
+| E14 Externe Quelle | `prototypeSources` prüft neueren externen Wechsel gegen älteren Readback. | Zweiter Controller und reale Quellen. |
+| E15 Externe Gruppe | `prototypeLiveState` T12–T13 prüft Master-Updates und widersprüchliche Reads, `prototypeZone` T10 externe Änderung vor Versand. | Zweiter Controller und beide Geräte. |
+| E16 Offline | `prototypeLiveState` T03/T11 und `prototypeLibrary` T19 prüfen Anzeige, Sperre und begrenztes Relay-Browsing. | Ausfall und Wiederkehr beider Modelle. |
+| E17 Provider-Ausfall | `prototypeRadio` T20 prüft Fehler und geleerte Suchergebnisse. | Echter Provider-Ausfall. |
+| E18 Socket-Reconnect | `prototypeLiveState` T07/T09 prüft Backoff, neuen Epoch und Cleanup. | Netzunterbrechung im Browser. |
+| E19 Schnelle Navigation/Befehle | `prototypeControls` T07/T16/T18, `prototypeRadio` T03/T22 und `prototypeZone` T13 prüfen Koaleszierung, Doppelklick und Kontextwechsel. | Schnelle Eingaben auf iPhone und verzögerte echte Antworten. |
+| E20 Originaloberfläche | `prototypeLiveState` T15 prüft den Standard-Einstieg. Die übrigen Frontend-Suiten decken Legacy-Module ab. | Browser-Smoke-Test im Zielsystem. |
+
+## AT-09 C · Mobile Konsolidierung
+
+Die Vorschau verwendet bei schmalen Viewports kompaktere Abstände, kleinere
+Preset-Kacheln und kürzere deutsche Navigations- und Aktionslabels. Die
+Bedienelemente behalten sichtbaren Tastaturfokus und mindestens 44 px
+Eingabehöhe. Der gerätegebundene Player samt Status, Lautstärke und
+Befehlslogik wird auf den bestehenden Detail- und Quellseiten weiterverwendet.
+Die lokale Verifikation prüft die Komponenten und ihre Struktur. Layout,
+Touch-Verhalten, VoiceOver und Kontrast in iOS Safari sind vor Ort zu prüfen.
+
+Zwei Abweichungen vom AT-09-Ziel bleiben bis zu Jans Entscheidung offen.
+
+- Transport bleibt im gerätegebundenen Detailkontext einschließlich der
+  Quellunterseiten. Die Übersicht zeigt Status und bestätigte Lautstärke
+  und bietet weiterhin die bestehenden Gruppenaktionen.
+- Radio zeigt den Hinweis auf fehlende Favoriten. Die vorhandene API bietet
+  keine unterstützte Favoritenliste oder verifizierbare Favoritenverwaltung.
+  Die physische Preset-Bank ist ein eigener Ablauf. Für Favoriten gibt es
+  weder neue Backend-Funktion noch lokalen Ersatzspeicher.
+
+## AT-09 D · Release-Übergabe
+
+Die Quelle ist der AT-09-Commit auf `kew2/kew2-20261211-c8b3294b`, direkt
+auf Basis von `0b5aec6e5b0a5ba349efeb4016656e460b3e97ee`. Aus dem exakten
+Kandidaten-Checkout reproduziert Node 24 die lokale Prüfung.
+
+```sh
+git rev-parse HEAD
+node --version
+make test-frontend
+```
+
+Der Service bettet die statischen Dateien aus
+`pkg/service/soundtouchweb/static` ein. Der bestehende Build-Einstieg für
+das Service-Artefakt ist `make build-service` mit der in `go.mod`
+festgelegten Go-Version und verfügbaren Abhängigkeiten. Der Runner hat
+den Service-Build und die Produktionsbereitstellung nicht ausgeführt.
+
+Eine spätere Umschaltung setzt ein separates autorisiertes Schreibtestfenster,
+die Live-Nachweise aus der Matrix, die Prüfung von iOS Safari und der
+Standardoberfläche sowie Jans Entscheidung zu Transport und Favoriten
+voraus. In der Zielumgebung müssen Zugriffsschutz, TLS/WebSocket, Provider-
+Anbindung und die isolierte Registry für Preset-Schreibtests nachgewiesen
+werden. Vor der Umschaltung sind der geprüfte Artefaktstand, ein
+Rückfallstand und die fachliche Freigabe festzuhalten.
+
+`/app/` bleibt der Standardeinstieg. `/app/?ui=prototype` bleibt ein
+expliziter Vorschau-Einstieg. AT-09 erteilt keine fachliche oder technische
+Produktionsfreigabe. Der Runner hat keine externen Aufrufe, Geräteschreibvorgänge
+oder Umschaltung ausgeführt.

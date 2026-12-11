@@ -529,7 +529,7 @@ test('T03/T05/T11/T13 shared Library templates render actionable server, folder 
     await rows()[0].props.onClick();
     assert.equal(rows().length, 1);
     assert.ok(nodes().some(node => node.props['aria-current'] === 'location'));
-    const mediaButton = () => nodes().find(node => node.props['aria-label'] === 'Play Track on Speaker One');
+    const mediaButton = () => nodes().find(node => node.props['aria-label'] === 'Track abspielen · Speaker One');
     assert.equal(mediaButton().props.disabled, false);
     props.playbackReason = 'Library playback is unavailable while grouped.';
     assert.equal(mediaButton().props.disabled, true);

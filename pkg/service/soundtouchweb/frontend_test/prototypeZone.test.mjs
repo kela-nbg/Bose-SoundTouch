@@ -329,11 +329,11 @@ test('T20: grouping renders below the overview cards and remains opt-in', async 
     assert.match(overview, /topology = grouping\.topology/);
     assert.match(overview, /data-group-role=\$\{groupRole\}/);
     assert.match(overview, /aria-hidden="true">\$\{groupRole === 'leader' \? '◆' : '◇'\}/);
-    assert.match(overview, /class="at-group-role"> · Multiroom \$\{groupRole\}/);
+    assert.match(overview, /class="at-group-role"> · \$\{groupRole === 'leader' \? 'Führt' : 'Gruppenmitglied'\}/);
     assert.doesNotMatch(overview, /pendingLeader/);
-    assert.match(groupingPanel, /Choose a leader/);
-    assert.match(groupingPanel, /aria-label=\$\{remove \? 'Ungroup devices' : `Group with \$\{cards\[leader\]\.name\} as leader`\}/);
-    assert.match(groupingPanel, /\$\{remove \? 'Ungroup' : cards\[leader\]\.name\}/);
+    assert.match(groupingPanel, /Führung wählen/);
+    assert.match(groupingPanel, /aria-label=\$\{remove \? 'Gruppe auflösen' : `Gruppieren · \$\{cards\[leader\]\.name\} führt`\}/);
+    assert.match(groupingPanel, /\$\{remove \? 'Auflösen' : cards\[leader\]\.name\}/);
     assert.doesNotMatch(detailRoute, /Grouping/);
     assert.match(detailRoute, /<\$\{Controls\}/);
     assert.match(index, /preview\s*\?[^\n]*prototypeApp\.js[^\n]*app\.js/);

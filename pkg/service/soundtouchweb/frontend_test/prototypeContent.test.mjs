@@ -292,7 +292,7 @@ test('Review · fixed tile tracks, full text labels and confirmed-only accent', 
     assert.match(presets, /<strong class="at-preset-text" title=\$\{title \|\| undefined\}>\$\{title\}<\/strong>/);
     assert.match(presets, /<span class="at-preset-media" aria-hidden="true">/);
     assert.match(presets, /aria-current=\$\{active \? 'true' : undefined\}/);
-    assert.match(presets, /<span class="at-preset-active">\$\{active && 'Active'\}<\/span>/);
+    assert.match(presets, /<span class="at-preset-active">\$\{active && 'Aktiv'\}<\/span>/);
     assert.match(css, /\.at-preset\[aria-current="true"\]\s*\{[^}]*box-shadow:[^}]*var\(--at-accent\)/);
     assert.match(css, /\.at-preset:focus-visible\s*\{[^}]*outline:/);
     assert.match(css, /\.at-preset:disabled\s*\{[^}]*background:/);

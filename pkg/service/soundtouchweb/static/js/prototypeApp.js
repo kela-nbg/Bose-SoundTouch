@@ -40,14 +40,19 @@ let detail;
 let sourceState;
 
 const playLabels = {
-    PLAY_STATE: 'Playing', PAUSE_STATE: 'Paused', STOP_STATE: 'Stopped',
-    BUFFERING_STATE: 'Buffering', STANDBY: 'Standby',
+    PLAY_STATE: 'Läuft', PAUSE_STATE: 'Pausiert', STOP_STATE: 'Gestoppt',
+    BUFFERING_STATE: 'Puffert', STANDBY: 'Standby',
+};
+
+const reachLabels = {
+    Online: 'Online', Offline: 'Offline', Unknown: 'Unbekannt',
+    Unconfigured: 'Nicht eingerichtet', Missing: 'Nicht gefunden', Stale: 'Nicht aktuell',
 };
 
 function Reachability({ device }) {
     return html`<span class="at-status" data-reachable=${device.reach === 'Online'}>
         <span aria-hidden="true">${device.reach === 'Online' ? '●' : '○'}</span>
-        ${device.reach}
+        ${reachLabels[device.reach] || device.reach}
     </span>`;
 }
 
@@ -70,8 +75,14 @@ function Playback({ device: { playback: { title, artist, album, station, artwork
     </div>`;
 }
 
+const zoneLabels = {
+    'Multiroom · Unknown': 'Multiroom · Unbekannt',
+    'Multiroom · Separate': 'Multiroom · Getrennt',
+    'Multiroom · Common zone': 'Multiroom · Gruppiert',
+};
+
 function Multiroom() {
-    return html`<p class="at-context">${zone.label}${zone.leader && ` · Leader ${zone.leader}`}</p>`;
+    return html`<p class="at-context">${zoneLabels[zone.label] || zone.label}${zone.leader && ` · Führung ${zone.leader}`}</p>`;
 }
 
 function getDevice(id) {
@@ -93,6 +104,11 @@ function radioContext() {
 function currentLibraryDevice() {
     return getDevice(libraryDeviceId(location.hash, devices, sources));
 }
+
+const controlLabels = {
+    Previous: 'Zurück', Play: 'Abspielen', Pause: 'Pause', Stop: 'Stopp',
+    Next: 'Weiter', Mute: 'Stumm', Unmute: 'Ton einschalten',
+};
 
 const controlSymbols = {
     Previous: 'M6 5v14 M18 5l-10 7 10 7Z',
@@ -122,11 +138,11 @@ function Controls({ device, transports }) {
     const volumeId = 'at-volume-' + device.id;
 
     return html`<div class="at-controls">
-        ${route?.group && html`<p class="at-muted">Playback affects all speakers in the zone via ${leader.name}.</p>`}
-        <div class="at-transport" role="group" aria-label=${'Playback controls for ' + device.name}
+        ${route?.group && html`<p class="at-muted">Wiedergabe für die Gruppe über ${leader.name}.</p>`}
+        <div class="at-transport" role="group" aria-label=${'Wiedergabe · ' + device.name}
             aria-busy=${Boolean(busy)}>
             ${buttons.map(([name, label]) => html`<button key=${name} type="button"
-                aria-label=${label + ' · ' + device.name}
+                aria-label=${controlLabels[label] + ' · ' + device.name}
                 disabled=${!actions[name] || !transport || busy}
                 onClick=${() => {
                     const latest = getDevice(device.id)?.transport;
@@ -140,51 +156,51 @@ function Controls({ device, transports }) {
             </button>`)}
         </div>
         <p class="at-control-status" role="status">${transport?.text ||
-            (!route ? 'Playback controls unavailable' :
+            (!route ? 'Steuerung nicht verfügbar' :
                 !buttons.some(([name]) => name !== 'mute' && actions[name])
-                    ? 'Transport unavailable for current source or playback state' : '')}</p>
-        <label class="at-volume" for=${volumeId}>Individual volume · ${device.name}</label>
-        <span class="at-volume-value" aria-hidden="true">${state.value === null ? 'Unavailable' : `${state.value}%`}</span>
+                    ? 'Wiedergabe hier nicht steuerbar' : '')}</p>
+        <label class="at-volume" for=${volumeId}>Lautstärke · ${device.name}</label>
+        <span class="at-volume-value" aria-hidden="true">${state.value === null ? 'Nicht verfügbar' : `${state.value}%`}</span>
         <input key=${device.target?.identity || 'unavailable'} id=${volumeId}
             class="at-volume-range" type="range" min="0" max="100" step="1"
             disabled=${!state.enabled} value=${state.value ?? 0}
-            aria-valuetext=${state.value === null ? 'Unavailable' : `${state.value}%`}
+            aria-valuetext=${state.value === null ? 'Nicht verfügbar' : `${state.value}%`}
             onInput=${event => volume.input(event.currentTarget.valueAsNumber)}
             onChange=${event => volume.commit(event.currentTarget.valueAsNumber)}
             onPointerCancel=${() => { volume.cancel(); showRoute(); }} />
         <p class="at-control-status" role="status">${state.message}</p>
         ${state.value !== state.confirmed && html`<p class="at-muted at-volume">
-            Confirmed volume · ${state.confirmed}%</p>`}
+            Bestätigte Lautstärke · ${state.confirmed}%</p>`}
     </div>`;
 }
 
 function Grouping() {
     const { topology, actions, busy, message } = grouping;
-    return html`<section class="at-panel at-grouping" aria-label="Multiroom grouping">
-        <p role="status">${topology === undefined ? 'Multiroom · Unknown'
-            : topology === null ? 'Multiroom · Separate' : 'Multiroom · Grouped'}</p>
-        ${actions.length === 2 && html`<p id="at-choose-leader">Choose a leader</p>`}
-        <div class="at-group-actions" role="group" aria-label="Grouping actions"
+    return html`<section class="at-panel at-grouping" aria-label="Multiroom-Gruppe">
+        <p role="status">${topology === undefined ? 'Multiroom · Unbekannt'
+            : topology === null ? 'Multiroom · Getrennt' : 'Multiroom · Gruppiert'}</p>
+        ${actions.length === 2 && html`<p id="at-choose-leader">Führung wählen</p>`}
+        <div class="at-group-actions" role="group" aria-label="Gruppenaktionen"
             aria-labelledby=${actions.length === 2 ? 'at-choose-leader' : undefined}
             aria-busy=${Boolean(busy)}>
             ${actions.map(({ leader, key, remove }) => html`<button key=${key} type="button"
-                aria-label=${remove ? 'Ungroup devices' : `Group with ${cards[leader].name} as leader`}
+                aria-label=${remove ? 'Gruppe auflösen' : `Gruppieren · ${cards[leader].name} führt`}
                 disabled=${radio.busy() || sourceState?.busy}
                 onClick=${() => { if (!radio.busy() && !sourceState?.busy) stopLiveState?.runGrouping(key); }}>
-                ${remove ? 'Ungroup' : cards[leader].name}
+                ${remove ? 'Auflösen' : cards[leader].name}
             </button>`)}
         </div>
         <p class="at-control-status" role="status">${message ||
             (topology === null && actions.length === 1
-                ? 'Suggested leader is already playing.' : topology === null && !busy && actions.length === 0
-                    ? 'Grouping requires a speaker playing a supported source.' : '')}
+                ? 'Dieses Gerät spielt bereits.' : topology === null && !busy && actions.length === 0
+                    ? 'Zum Gruppieren eine unterstützte Quelle abspielen.' : '')}
         </p>
     </section>`;
 }
 
 function PhysicalPresets({ presets, assignment, onSlot }) {
     const assigning = Boolean(assignment);
-    const heading = assigning ? 'Assign ' + assignment.item.name : 'Physical presets';
+    const heading = assigning ? 'Speichern · ' + assignment.item.name : 'Presets';
     return html`<section class="at-panel">
         <h2>${heading}</h2>
         <div class="at-preset-grid" aria-busy=${Boolean(presets.busy)}>
@@ -206,7 +222,7 @@ function PhysicalPresets({ presets, assignment, onSlot }) {
                     <strong class="at-preset-text" title=${title || undefined}>${title}</strong>
                     <span class="at-preset-text" title=${source || undefined}>${source}</span>
                     <span class="at-preset-text">${state !== 'Ready' && state}</span>
-                    <span class="at-preset-active">${active && 'Active'}</span>
+                    <span class="at-preset-active">${active && 'Aktiv'}</span>
                 </button>`;
             })}
         </div>
@@ -218,15 +234,15 @@ function PhysicalPresets({ presets, assignment, onSlot }) {
 function MusicSources({ device, items }) {
     const { otherItems, ...radioSource } = internetRadioSource(device, items);
     return html`<section class="at-panel">
-        <h2>Music sources</h2>
-        ${!items ? html`<p class="at-muted">Source availability unknown.</p>` :
-            items.length === 0 ? html`<p class="at-muted">No sources reported.</p>` :
+        <h2>Quellen</h2>
+        ${!items ? html`<p class="at-muted">Quellenstatus unbekannt.</p>` :
+            items.length === 0 ? html`<p class="at-muted">Keine Quellen gemeldet.</p>` :
                 otherItems.filter(item => item.available && item.route?.id === 'library')
                     .map(({ key, type, name, route, active }) => html`
                         <a class="at-row at-source-row" key=${key} href=${sourcePath(device.id, route.id)}>
                             <${SourceIcon} source=${type} className="at-icon" />
                             <span>${name || sourceLabel(type)}</span>
-                            ${active && html`<span>Active</span>`}
+                            ${active && html`<span>Aktiv</span>`}
                             <span aria-hidden="true">→</span>
                         </a>`)}
         ${dedicatedSources.map(page => html`<a class="at-row at-source-row" key=${page.id}
@@ -237,19 +253,19 @@ function MusicSources({ device, items }) {
         <a class="at-row at-source-row" href=${radioSource.href}>
             <${SourceIcon} source="RADIO_BROWSER" className="at-icon" />
             <span>${radioSource.name}</span>
-            ${radioSource.active && html`<span>Active</span>`}
+            ${radioSource.active && html`<span>Aktiv</span>`}
             <span aria-hidden="true">→</span>
         </a>
         ${!items?.some(item => item.available && item.route?.id === 'library') && html`
             <a class="at-row at-source-row" href=${sourcePath(device.id, 'library')}>
                 <${SourceIcon} source="STORED_MUSIC" className="at-icon" />
-                <span>Browse music library</span><span aria-hidden="true">→</span>
+                <span>Musikbibliothek</span><span aria-hidden="true">→</span>
             </a>`}
     </section>`;
 }
 
 function Overview() {
-    return html`<h1>Devices</h1>
+    return html`<h1>Geräte</h1>
         <div class="at-grid">
             ${devices.map((device, index) => {
                 const level = confirmedVolume(device.target);
@@ -260,13 +276,13 @@ function Overview() {
                     <div class="at-card-header">
                         <h2>${device.name}${groupRole && html`
                             <span class="at-group-marker" aria-hidden="true">${groupRole === 'leader' ? '◆' : '◇'}</span>
-                            <span class="at-group-role"> · Multiroom ${groupRole}</span>`}</h2>
+                            <span class="at-group-role"> · ${groupRole === 'leader' ? 'Führt' : 'Gruppenmitglied'}</span>`}</h2>
                         <${Reachability} device=${device} />
                     </div>
                     <${Playback} device=${device} />
-                    <p class="at-volume">Confirmed volume · ${level === null ? 'Unavailable' : `${level}%`}</p>
-                    <a class="at-row" href=${devicePath(device.id)} aria-label=${'Device details for ' + device.name}>
-                        Device details <span aria-hidden="true">→</span>
+                    <p class="at-volume">Bestätigte Lautstärke · ${level === null ? 'Nicht verfügbar' : `${level}%`}</p>
+                    <a class="at-row" href=${devicePath(device.id)} aria-label=${'Details · ' + device.name}>
+                        Details <span aria-hidden="true">→</span>
                     </a>
                 </article>`;
             })}
@@ -279,10 +295,10 @@ function Detail({ device, transports }) {
     return html`<h1>${device.name}</h1>
         <p class="at-device-status"><${Reachability} device=${device} /></p>
         <${Multiroom} />
-        <p class="at-context">Zone role · ${content?.role || 'Unknown'}</p>
+        <p class="at-context">Gruppenrolle · ${{ Leader: 'Führt', Member: 'Mitglied', Standalone: 'Einzeln' }[content?.role] || 'Unbekannt'}</p>
         <div class="at-grid">
             <section class="at-panel">
-                <h2>Playback</h2>
+                <h2>Wiedergabe</h2>
                 <${Playback} device=${device} />
                 <${Controls} device=${device} transports=${transports} />
             </section>
@@ -293,7 +309,7 @@ function Detail({ device, transports }) {
 
 function SourceControls({ device, transports }) {
     return html`<details class="at-panel at-library-controls">
-        <summary>Speaker controls</summary>
+        <summary>Lautsprechersteuerung</summary>
         <${Playback} device=${device} />
         <${Controls} device=${device} transports=${transports} />
     </details>`;
@@ -306,21 +322,21 @@ function InputSourcePage({ device, source, transports, transportBusy }) {
         if (!blocked()) stopLiveState?.runSource(action, sourcePath(device.id, source.id));
     };
     return html`<section class="at-panel">
-        <p>Source availability · ${availability || 'Unknown'}</p>
-        <p>Active source · ${active == null ? 'Unknown' : active ? 'Yes' : 'No'}</p>
+        <p>Verfügbarkeit · ${availability || 'Unknown'}</p>
+        <p>Aktive Quelle · ${active == null ? 'Unbekannt' : active ? 'Ja' : 'Nein'}</p>
         ${source.type === 'SPOTIFY' ? html`
-            <p>Spotify Connect and Spotify preset support are unverified.</p>` : html`
-            ${source.type === 'BLUETOOTH' && html`<p>Bluetooth connection · ${connection || 'Unknown'}</p>`}
+            <p>Spotify Connect und Spotify-Presets sind ungeprüft.</p>` : html`
+            ${source.type === 'BLUETOOTH' && html`<p>Bluetooth · ${connection || 'Unknown'}</p>`}
             <div class="at-group-actions at-source-actions">
                 <button type="button" disabled=${Boolean(reason || busy || blocked() || active !== false)}
-                    onClick=${() => run('activate')}>Activate ${source.name}</button>
+                    onClick=${() => run('activate')}>${source.name} aktivieren</button>
                 ${source.type === 'BLUETOOTH' && html`
                     <button type="button" disabled=${Boolean(reason || busy || blocked() || connection === 'Pairing mode')}
-                        onClick=${() => run('pair')}>Enter pairing mode</button>`}
+                        onClick=${() => run('pair')}>Koppeln</button>`}
             </div>
             <p class="at-control-status" role="status">${message || reason}</p>`}
     </section>
-    <section class="at-panel" aria-label="Speaker playback">
+    <section class="at-panel" aria-label="Wiedergabe">
         <${Playback} device=${device} />
         <${Controls} device=${device} transports=${transports} />
     </section>`;
@@ -337,16 +353,16 @@ function RadioPage({ device, transports, transportBusy }) {
     const playbackReason = Number.isSafeInteger(device.target?.status.nowPlayingRevision)
         ? '' : 'Playback verification is unavailable.';
     return html`<${SourceControls} device=${device} transports=${transports} />
-        <nav class="at-radio-toolbar" aria-label="Radio providers">
+        <nav class="at-radio-toolbar" aria-label="Radioanbieter">
             ${providers.map(({ provider, href, active, available }) => html`
                 <a href=${href} aria-current=${provider === radioView.provider ? 'page' : undefined}>
-                    ${provider.name}${active ? ' · Active' : !available ? ' · Browse only' : ''}
+                    ${provider.name}${active ? ' · Aktiv' : !available ? ' · Nur Suche' : ''}
                 </a>`)}
         </nav>
         ${!actionReason && !presets?.bankReady && html`
             <p class="at-muted">${presets?.reason || 'Preset assignment requires a verified physical preset bank.'}</p>`}
         ${assignment && presets && html`
-            <div id="at-radio-assignment" tabindex="-1" aria-label="Assign physical preset">
+            <div id="at-radio-assignment" tabindex="-1" aria-label="Preset speichern">
                 <${PhysicalPresets}
                     presets=${{ ...presets, busy: !assignment.isolated || radio.busy() || radioBusy() ||
                         Boolean(actionReason) }}
@@ -365,8 +381,8 @@ function RadioPage({ device, transports, transportBusy }) {
                             disabled=${radio.busy() || radioBusy() || !presets.bankReady ||
                                 Boolean(actionReason)}
                             onClick=${() => radio.confirmPreset(radioBusy)}
-                            >${assignment.slot.item ? 'Confirm overwrite' : 'Save preset'}</button>`}
-                        <button type="button" disabled=${radio.busy() || sourceState?.busy} onClick=${radio.cancelPreset}>Cancel</button>
+                            >${assignment.slot.item ? 'Überschreiben' : 'Speichern'}</button>`}
+                        <button type="button" disabled=${radio.busy() || sourceState?.busy} onClick=${radio.cancelPreset}>Abbrechen</button>
                     </div>
                 </section>
             </div>`}
@@ -375,11 +391,11 @@ function RadioPage({ device, transports, transportBusy }) {
             stationActions=${item => html`<button type="button"
                 disabled=${Boolean(actionReason) ||
                     radioView.loading || !presets?.bankReady || radio.busy() || radioBusy()}
-                aria-label=${'Assign ' + item.name + ' to a preset on ' + device.name}
+                aria-label=${item.name + ' als Preset speichern · ' + device.name}
                 onClick=${() => {
                     radio.choosePreset(item);
                     document.getElementById('at-radio-assignment')?.focus();
-                }}>Assign preset</button>`} />`;
+                }}>Preset speichern</button>`} />`;
 }
 
 function Prototype() {
@@ -395,18 +411,18 @@ function Prototype() {
     const missingDevice = route.level === 0 &&
         location.hash.startsWith('#/devices/');
 
-    return html`<div class="at-preview">
+    return html`<div class="at-preview" lang="de">
         <header class="at-header">
             <div class="at-shell at-topbar">
                 <strong>AfterTouch</strong>
-                <span class="at-badge">Prototype</span>
+                <span class="at-badge">Vorschau</span>
             </div>
         </header>
         <main class="at-shell" id="at-page" tabindex="-1">
             ${route.level > 0 && html`<a class="at-back" href=${route.back}>
-                ← ${route.level === 1 ? 'Back to devices' : `Back to ${route.device.name}`}
+                ← ${route.level === 1 ? 'Geräte' : route.device.name}
             </a>`}
-            <div class="at-muted" role="status">${missingDevice ? 'Device unavailable.' : inventoryMessage}</div>
+            <div class="at-muted" role="status">${missingDevice ? 'Gerät nicht verfügbar.' : inventoryMessage}</div>
             ${route.level === 0 && html`<${Overview} />`}
             ${route.level === 1 && html`<${Detail} device=${route.device} transports=${transports} />`}
             ${route.level === 2 && html`
