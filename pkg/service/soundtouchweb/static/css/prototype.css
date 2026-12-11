@@ -7,32 +7,10 @@ body.at-prototype {
     --at-accent: #9ee5d6;
 }
 
-.at-header {
-    background: #161e25;
-    border-bottom: 1px solid var(--at-line);
-}
-
 .at-shell {
     max-width: 64rem;
     margin-inline: auto;
     padding-inline: 1rem;
-}
-
-.at-topbar {
-    display: flex;
-    flex-wrap: wrap;
-    justify-content: space-between;
-    align-items: center;
-    gap: .5rem;
-    padding-block: .8rem;
-}
-
-.at-badge {
-    border: 1px solid #806b45;
-    border-radius: 999px;
-    padding: .18rem .62rem;
-    color: #ffdd9e;
-    font-size: .8rem;
 }
 
 main.at-shell { padding-block: 1.25rem 2rem; }
@@ -506,7 +484,6 @@ main.at-shell:focus { outline: none; }
 
 @media (max-width: 45.999rem) {
     .at-shell { padding-inline: .75rem; }
-    .at-topbar { padding-block: .45rem; }
     main.at-shell { padding-block: .65rem 1.5rem; }
 
     .at-preview h1 { font-size: 1.5rem; }
@@ -534,9 +511,6 @@ main.at-shell:focus { outline: none; }
         height: 100dvh;
         --at-mobile-gap: .35rem;
     }
-
-    .at-preview[data-level] .at-topbar { padding-block: .2rem; }
-    .at-preview[data-level] .at-badge { padding-block: 0; }
 
     .at-preview[data-level] main {
         display: flex;
