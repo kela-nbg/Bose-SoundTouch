@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { h } from '../static/lib/preact.module.js';
+import htm from '../static/lib/htm.module.js';
 import { detailSources, presetSlots } from '../static/js/prototypeContent.js';
 import { devices, sources, startPrototypeLiveState } from '../static/js/prototypeData.js';
 import { resolveRoute, sourcePath } from '../static/js/prototypeNavigation.mjs';
@@ -17,6 +20,33 @@ globalThis.document = { getElementById: () => null };
 const { mergeDevicesSnapshot, mergeStatusUpdate } = await import('../static/js/app.js');
 delete globalThis.document;
 hooks.deregister();
+
+test('source controls summary and playback title remain literal text', async () => {
+    const app = await readFile(new URL('../static/js/prototypeApp.js', import.meta.url), 'utf8');
+    // Load the view functions without starting the browser app or its live connections.
+    const playback = app.slice(app.indexOf('function Playback('), app.indexOf('const zoneLabels'));
+    const sourceControls = app.slice(app.indexOf('function SourceControls('), app.indexOf('function InputSourcePage('));
+    const views = runInNewContext(playback + sourceControls + '\n({ Playback, SourceControls })', {
+        html: htm.bind(h),
+        sources: [],
+        sourceLabel: () => '',
+        playLabels: {},
+        Controls: () => null,
+    });
+
+    const title = `Rock & Roll &amp; <live> "Mix" '24`;
+    const device = { playback: { title } };
+    const [summary] = views.SourceControls({ device }).props.children;
+    assert.equal(summary.type, 'summary');
+    assert.equal(summary.props.children, 'Wiedergabe & Lautstärke');
+    assert.equal(summary.props.dangerouslySetInnerHTML, undefined);
+
+    const [, metadata] = views.Playback({ device }).props.children;
+    const [titleNode] = metadata.props.children;
+    assert.equal(titleNode.type, 'strong');
+    assert.equal(titleNode.props.children, title);
+    assert.equal(titleNode.props.dangerouslySetInnerHTML, undefined);
+});
 
 const [a, b] = devices.map(device => device.id);
 const config = { [a]: 'synthetic-a', [b]: 'synthetic-b' };

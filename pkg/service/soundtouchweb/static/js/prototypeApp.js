@@ -314,7 +314,7 @@ function Detail({ device, transports }) {
 
 function SourceControls({ device, transports }) {
     return html`<details class="at-panel at-library-controls">
-        <summary>Wiedergabe &amp; Lautstärke</summary>
+        <summary>Wiedergabe & Lautstärke</summary>
         <${Playback} device=${device} />
         <${Controls} device=${device} transports=${transports} />
     </details>`;
