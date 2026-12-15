@@ -54,6 +54,7 @@ const cannedNavigateResponse = `<?xml version="1.0" encoding="UTF-8" ?>
     <item Playable="1">
       <name>Great Song</name>
       <type>track</type>
+      <artistName>Great Artist</artistName>
       <mediaItemContainer offset="1">
         <ContentItem source="STORED_MUSIC" location="4:cont2:150:0:0:" sourceAccount="uuid:test-udn/0" isPresetable="true">
           <itemName>Albums</itemName>
@@ -349,6 +350,10 @@ func TestHandleLibraryBrowse_RootMapsEntries(t *testing.T) {
 
 	if track.Name != "Great Song" {
 		t.Errorf("track name: expected 'Great Song', got %q", track.Name)
+	}
+
+	if track.ArtistName != "Great Artist" {
+		t.Errorf("track artist: expected Great Artist, got %q", track.ArtistName)
 	}
 
 	if track.Type != "track" {

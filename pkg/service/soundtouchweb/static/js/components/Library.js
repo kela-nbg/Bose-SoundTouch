@@ -77,7 +77,8 @@ export function DeviceLibrary({ library, device, playbackReason, transportBusy }
                         <${EntryLabel} tag="span" name=${entry.name} description=${libraryMetadata(entry)} />
                         <span aria-hidden="true">›</span>
                     </button>` : html`
-                        <${EntryLabel} name=${entry.name} description=${libraryMetadata(entry)} />
+                        <${EntryLabel} name=${entry.name}
+                            description=${entry.type === 'track' ? entry.artistName?.trim() : libraryMetadata(entry)} />
                         ${entry.playable && typeof entry.location === 'string' && entry.location.trim() && html`
                             <button type="button" class="tunein-play-btn"
                                 aria-label=${entry.name + ' abspielen · ' + device.name}
