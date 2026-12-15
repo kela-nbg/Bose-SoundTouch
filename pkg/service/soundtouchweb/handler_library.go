@@ -56,6 +56,7 @@ type libraryServer struct {
 // can render directory entries differently without an extra string comparison.
 type libraryEntry struct {
 	Name          string `json:"name"`
+	ArtistName    string `json:"artistName,omitempty"`
 	Type          string `json:"type"`
 	Location      string `json:"location"`
 	SourceAccount string `json:"sourceAccount"`
@@ -595,6 +596,7 @@ func (app *WebApp) HandleLibraryBrowse(w http.ResponseWriter, r *http.Request) {
 
 		entries = append(entries, libraryEntry{
 			Name:          item.GetDisplayName(),
+			ArtistName:    item.ArtistName,
 			Type:          item.Type,
 			Location:      loc,
 			SourceAccount: account,

@@ -526,9 +526,18 @@ test('T03/T05/T11/T13 shared Library templates render actionable server, folder 
     const nodes = () => [...descendants(DeviceLibrary(props))];
     const rows = () => nodes().filter(node => node.props.class === 'at-library-entry');
     assert.equal(rows().length, 2);
+    f.endpoints.browse = () => page([
+        folder, { ...track, artistName: '  Great Artist  ' },
+        { ...track, name: 'Missing' }, { ...track, name: 'Blank', artistName: '   ' },
+    ]);
     await rows()[0].props.onClick();
     assert.equal(rows().length, 1);
     assert.ok(nodes().some(node => node.props['aria-current'] === 'location'));
+    const labels = nodes().filter(node => typeof node.type === 'function' && node.props.name)
+        .map(node => [...descendants(node.type(node.props))]
+            .filter(child => ['tunein-item-name', 'tunein-item-desc'].includes(child.props.class))
+            .map(child => child.props.children));
+    assert.deepEqual(labels, [['Folder', 'Folder'], ['Track', 'Great Artist'], ['Missing'], ['Blank']]);
     const mediaButton = () => nodes().find(node => node.props['aria-label'] === 'Track abspielen · Speaker One');
     assert.equal(mediaButton().props.disabled, false);
     props.playbackReason = 'Library playback is unavailable while grouped.';
