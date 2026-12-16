@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
+import { checkedStatus, radioSlot, radioStream, resolveRadioSlot, sameStream, timedRead } from './prototypeContent.js';
 import { api } from './api.js';
 import { trackMetadataIdentity, trackSkipExpectation, useDiscreteCommand } from './discreteCommand.js';
 import { createLatestWinsScheduler } from './latestWinsScheduler.mjs';
@@ -12,6 +13,12 @@ export function transportActions(target) {
     const source = now?.Source;
     const state = now?.PlayStatus;
     const actions = {};
+    const stream = radioStream(now);
+    if (stream && Number.isSafeInteger(target.status.nowPlayingRevision)) {
+        if (state === 'PLAY_STATE') actions.stop = { action: 'stop', key: 'STOP', stream };
+        if (state === 'PAUSE_STATE') actions.toggle = { action: 'play', key: 'PLAY', stream };
+        return actions;
+    }
     if (!mediaSources.has(source) || (now.ContentItem?.Source && now.ContentItem.Source !== source) ||
         !activeStates.has(state) || !Number.isSafeInteger(target.status.nowPlayingRevision)) return actions;
 
@@ -178,10 +185,121 @@ export function createPrototypeVolume({ getTarget, onChange, onReadback, client 
     };
 }
 
+function contextKey(device) {
+    const { target, transport, id } = device || {};
+    const status = target?.status;
+    if (!status || !target?.identity || !target.hardwareId || !target.id || !transport?.identity ||
+        transport.cardId !== id || (!transport.group && transport.identity !== target.identity) ||
+        (transport.group && !transport.members?.includes(target.hardwareId)) ||
+        !Number.isSafeInteger(status.epoch) || status.epoch <= 0 ||
+        !Number.isSafeInteger(status.nowPlayingRevision) ||
+        (status.connectivity !== 'online' && (status.connectivity || status.isConnected !== true)) ||
+        (status.nowPlaying?.DeviceID && status.nowPlaying.DeviceID !== target.hardwareId)) return null;
+    return JSON.stringify([target.identity, target.id, target.hardwareId, status.epoch,
+        transport.identity, id, Boolean(transport.group), transport.members]);
+}
+
+function stopped(now, stream) {
+    if (now == null) return true;
+    if (typeof now !== 'object' || Array.isArray(now) ||
+        (now.PlayStatus && !['STOP_STATE', 'STANDBY'].includes(now.PlayStatus))) return false;
+    if (now.Source && now.Source !== 'STANDBY') {
+        return now.PlayStatus === 'STOP_STATE' && sameStream(stream, radioStream(now));
+    }
+    return !now.SourceAccount && !now.ContentItem?.Source && !now.ContentItem?.Location &&
+        !now.ContentItem?.SourceAccount && !now.StationLocation && !now.TrackID && !now.Track && !now.StationName;
+}
+
+function providerPlay(target, stream) {
+    const play = { RADIO_BROWSER: api.radioBrowserPlayChecked, TUNEIN: api.tuneInPlayChecked }[stream.Source];
+    if (!play || stream.SourceAccount || (stream.Type && stream.Type !== 'stationurl')) return null;
+    return () => play(target.id, { location: stream.Location, type: 'stationurl',
+        name: stream.ItemName, containerArt: stream.ContainerArt });
+}
+
+async function radioCommand({ action, target, current, canSend, verify, onReadback }) {
+    const { stream, resume } = action;
+    const stopping = action.key === 'STOP';
+    const failure = stopping ? 'Stop command unverified' : 'Station playback unverified';
+    const read = async baseline => {
+        const response = await timedRead(() => api.deviceNowPlaying(target.id));
+        const status = checkedStatus(response, target);
+        const live = current()?.status;
+        if (!status || !live || !Number.isSafeInteger(status.nowPlayingRevision) ||
+            status.nowPlayingRevision <= baseline || status.nowPlayingRevision < live.nowPlayingRevision ||
+            status.revision < live.revision) return null;
+        onReadback(target.id, status, response.data.info);
+        const latest = current()?.status;
+        return latest && latest.nowPlayingRevision <= status.nowPlayingRevision ? status : null;
+    };
+
+    const before = await read(target.status.nowPlayingRevision);
+    const now = before?.nowPlaying;
+    const matches = media => resume ? stopped(media, stream) :
+        sameStream(stream, radioStream(media)) && media.PlayStatus === (stopping ? 'PLAY_STATE' : 'PAUSE_STATE');
+    const changed = { text: 'Playback changed or could not be verified' };
+    if (!before || !canSend() || !matches(now)) return changed;
+
+    const native = media => sameStream(stream, radioStream(media)) &&
+        (media.PlayEnabled === true || marker(media.PlayEnabled));
+    const reconnect = resume && !native(now);
+    let slot;
+    if (reconnect) {
+        const bank = await radioSlot(api, current(), stream, onReadback);
+        if (!bank || (bank.id && resume.slot && (bank.id !== resume.slot.id || bank.key !== resume.slot.key))) {
+            return { text: 'Preset changed or could not be uniquely verified' };
+        }
+        if (!matches(bank.status.nowPlaying) || !canSend()) return changed;
+        slot = { id: bank.id, key: bank.key };
+    }
+    if (!await verify() || !canSend()) return { text: 'Playback target could not be verified' };
+    const latest = current().status;
+    if (!matches(latest.nowPlaying) || (resume && !reconnect && !native(latest.nowPlaying))) return changed;
+
+    if (slot) {
+        const confirmed = resolveRadioSlot(latest, stream);
+        if (!confirmed || confirmed.id !== slot.id || confirmed.key !== slot.key) {
+            return { text: 'Preset changed during target verification' };
+        }
+    }
+    let send = () => api.keyChecked(target.id, action.key);
+    if (reconnect) {
+        send = slot?.id ? () => api.keyChecked(target.id, 'PRESET_' + slot.id) : providerPlay(target, stream);
+        if (!send) return { text: 'Station restart unavailable' };
+    }
+    try {
+        await send();
+    } catch (error) {
+        if (error?.definitive) return { text: stopping ? 'Stop command failed' : 'Station restart failed' };
+    }
+    if (!current()) return { text: failure };
+    const after = await read(Math.max(before.nowPlayingRevision, current().status.nowPlayingRevision));
+    if (!after || !current()) return { text: failure };
+    if (stopping && stopped(after.nowPlaying, stream)) {
+        // An existing slot is only a constraint on a future restart. STOP needs no bank request.
+        const known = resolveRadioSlot(before, stream);
+        const slot = known?.id ? { id: known.id, key: known.key } : null;
+        return { text: 'Playback stopped', resume: { stream, slot, revision: after.nowPlayingRevision } };
+    }
+    return { text: !stopping && after.nowPlaying?.PlayStatus === 'PLAY_STATE' &&
+        sameStream(stream, radioStream(after.nowPlaying)) ? 'Station playback confirmed' : failure };
+}
+
 export function usePrototypeTransport(device, getDevice, onReadback, verify) {
     const target = device.target;
     const transport = device.transport?.cardId === device.id ? device.transport : null;
     const [explicit, setExplicit] = useState(null);
+    // The card hooks live above the route switch. Losing a binding even briefly
+    // invalidates both the saved station and pending commands for that binding.
+    const binding = useRef(null);
+    const key = contextKey(device);
+    if (binding.current?.key !== key) binding.current = { key };
+    const owner = binding.current;
+    const saved = owner.resume;
+    if (saved && (target.status.nowPlayingRevision < saved.revision ||
+        !stopped(target.status.nowPlaying, saved.stream))) owner.resume = null;
+    const actions = key ? transportActions(target) : {};
+    if (owner.resume) actions.toggle = { action: 'play', key: 'PLAY', stream: saved.stream, resume: saved };
     const inFlight = useRef(false);
     const groupCommand = useRef(false);
     const dispatch = useRef(null);
@@ -262,7 +380,27 @@ export function usePrototypeTransport(device, getDevice, onReadback, verify) {
 
     function run(origin, name, renderedAction, originId) {
         if (!origin || !transport || origin.identity !== transport.identity || isBusy() || !renderedAction) return false;
+        if (origin.cardId !== transport.cardId || Boolean(origin.group) !== Boolean(transport.group)) return false;
         groupCommand.current = Boolean(origin.group);
+        if (renderedAction.stream) {
+            const current = () => {
+                const live = getDevice();
+                return key && binding.current === owner && contextKey(live) === key ? live.target : null;
+            };
+            const canSend = () => current() && (!renderedAction.resume || owner.resume === renderedAction.resume);
+            if (!canSend()) return false;
+            inFlight.current = true;
+            setExplicit({ identity: origin.identity, text: 'Verifying station…', sending: true });
+            radioCommand({ action: renderedAction, target: current(), current, canSend, onReadback,
+                verify: () => verify(originId, origin) })
+                .catch(() => ({ text: 'Station command unverified' }))
+                .then(result => {
+                    inFlight.current = false;
+                    if (current()) owner.resume = result.resume;
+                    setExplicit({ identity: origin.identity, text: result.text });
+                });
+            return true;
+        }
         inFlight.current = true;
         setExplicit({ identity: origin.identity, text: 'Verifying playback target…', sending: true });
         (async () => {
@@ -276,6 +414,7 @@ export function usePrototypeTransport(device, getDevice, onReadback, verify) {
     }
 
     return {
+        actions,
         busy: Boolean(explicit?.sending || discrete.busy),
         isBusy,
         isGroupBusy: () => groupCommand.current && isBusy(),

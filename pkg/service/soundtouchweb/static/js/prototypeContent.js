@@ -71,6 +71,52 @@ function slotKey(item) {
     return JSON.stringify([item.Source, account(item.Source, item.SourceAccount), item.Location, item.ItemName, item.Type]);
 }
 
+const radioSources = new Set(['TUNEIN', 'RADIO_BROWSER', 'LOCAL_INTERNET_RADIO']);
+
+export function radioStream(now) {
+    const item = now?.ContentItem;
+    const source = now?.Source;
+    const location = item?.Location || now?.StationLocation;
+    if (!radioSources.has(source) || (item?.Source && item.Source !== source) ||
+        typeof location !== 'string' || !location.trim() ||
+        [item?.SourceAccount, now.SourceAccount].some(value => value != null && typeof value !== 'string') ||
+        (item?.SourceAccount && now.SourceAccount &&
+            account(source, item.SourceAccount) !== account(source, now.SourceAccount))) return null;
+    return { ...item, Source: source, Location: location,
+        SourceAccount: account(source, item?.SourceAccount || now.SourceAccount) };
+}
+
+export function sameStream(left, right) {
+    return Boolean(left && right && sourceMatches(left, right.Source, right.SourceAccount) &&
+        typeof left.Location === 'string' && typeof right.Location === 'string' &&
+        sameContentLocation(left.Source, left.Location, right.Location));
+}
+
+// Distinguish a verified non-preset station from a missing or ambiguous bank.
+export async function radioSlot(api, target, stream, acceptReadback) {
+    const headers = {
+        'X-AfterTouch-Preset-Target': target.hardwareId,
+        'X-AfterTouch-Preset-Epoch': String(target.status.epoch),
+    };
+    const response = await timedRead(signal => api.devicePresets(target.id, { headers, signal }));
+    const status = checkedStatus(response, target);
+    if (!status || status.revision < target.status.revision ||
+        !Number.isSafeInteger(status.nowPlayingRevision) ||
+        status.nowPlayingRevision < target.status.nowPlayingRevision) return null;
+    acceptReadback(target.id, status, response.data.info);
+    return resolveRadioSlot(status, stream);
+}
+
+export function resolveRadioSlot(status, stream) {
+    const bank = readBank(status.presets);
+    if (!bank) return null;
+    const matches = [...bank].filter(([, item]) => sameStream(item, stream));
+    if (matches.length > 1) return null;
+    if (!matches.length) return { id: null, status };
+    const [id, item] = matches[0];
+    return { id, key: slotKey(item), status };
+}
+
 export function presetSlots(bank, status, absent = 'Unknown') {
     const slots = readBank(bank);
     const items = sourceItems(status);
