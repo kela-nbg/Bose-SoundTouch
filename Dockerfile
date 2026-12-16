@@ -8,11 +8,8 @@ ARG TARGETARCH
 ARG TARGETOS
 ARG TARGETVARIANT
 
-# Version info injected at build time; defaults keep local builds working.
-# The release workflow passes VERSION, COMMIT, and DATE via --build-arg.
-ARG VERSION=dev
-ARG COMMIT=unknown
-ARG DATE=unknown
+# Version arguments are declared only in the binary stages so a release
+# commit change does not invalidate dependency preparation.
 
 WORKDIR /app
 
@@ -25,7 +22,11 @@ COPY . .
 
 # Build only the service for the service image
 FROM builder AS service-builder
-RUN if [ "${TARGETARCH}" = "arm" ] && [ -n "${TARGETVARIANT}" ]; then \
+ARG VERSION=dev
+ARG COMMIT=unknown
+ARG DATE=unknown
+ENV GOCACHE=/root/.cache/go-build
+RUN --mount=type=cache,id=aftertouch-go-build-${TARGETOS}-${TARGETARCH}-${TARGETVARIANT},target=/root/.cache/go-build,sharing=locked if [ "${TARGETARCH}" = "arm" ] && [ -n "${TARGETVARIANT}" ]; then \
       CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOARM=${TARGETVARIANT#v} \
       go build -trimpath -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${DATE}" \
       -o /soundtouch-service ./cmd/soundtouch-service; \
@@ -37,7 +38,11 @@ RUN if [ "${TARGETARCH}" = "arm" ] && [ -n "${TARGETVARIANT}" ]; then \
 
 # Build only the player for the player image
 FROM builder AS player-builder
-RUN if [ "${TARGETARCH}" = "arm" ] && [ -n "${TARGETVARIANT}" ]; then \
+ARG VERSION=dev
+ARG COMMIT=unknown
+ARG DATE=unknown
+ENV GOCACHE=/root/.cache/go-build
+RUN --mount=type=cache,id=aftertouch-go-build-${TARGETOS}-${TARGETARCH}-${TARGETVARIANT},target=/root/.cache/go-build,sharing=locked if [ "${TARGETARCH}" = "arm" ] && [ -n "${TARGETVARIANT}" ]; then \
       CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOARM=${TARGETVARIANT#v} \
       go build -trimpath -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${DATE}" \
       -o /soundtouch-player ./cmd/soundtouch-player; \
