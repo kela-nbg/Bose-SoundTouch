@@ -546,3 +546,30 @@ test('T03/T05/T11/T13 shared Library templates render actionable server, folder 
     assert.equal(f.state().stack.at(-1).location, folder.location);
     assert.ok(!f.calls.some(([name]) => name === 'play'));
 });
+
+test('filtered later page preserves native folder and offset and requires both on readback', async () => {
+    const container = { location: 'opaque/folder', offset: 73 };
+    const entry = { ...track, container };
+    for (const [location, offset, confirmed] of [[container.location, 73, true], ['other', 73, false],
+        [container.location, 0, false], [undefined, undefined, false]]) {
+        let first = true;
+        const f = fixture({ browse: () => {
+            if (!first) return page([entry], 2);
+            first = false;
+            return page([folder], 2);
+        } });
+        f.endpoints.nowPlaying = () => {
+            const response = f.reply();
+            if (location) response.data.status.nowPlaying.MediaItemContainer = {
+                Offset: offset, ContentItem: { Source: 'STORED_MUSIC', SourceAccount: 'disk/0', Location: location },
+            };
+            return response;
+        };
+        await f.start();
+        await f.library.loadMore();
+        const [selected] = filterLibraryEntries(f.state().entries, 'Track');
+        await f.play(selected);
+        assert.deepEqual(f.calls.find(([name]) => name === 'play')[2].container, container);
+        assert.equal(f.calls.some(([name]) => name === 'accept'), confirmed);
+    }
+});

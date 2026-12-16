@@ -42,6 +42,14 @@ type MediaItemContainer struct {
 	ContentItem *ContentItem `xml:"ContentItem,omitempty"`
 }
 
+// UnmarshalXML distinguishes an absent offset from the first item.
+func (m *MediaItemContainer) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	type wire MediaItemContainer
+	*m = MediaItemContainer{Offset: -1}
+
+	return d.DecodeElement((*wire)(m), &start)
+}
+
 // AddStationRequest represents a request to add a station
 type AddStationRequest struct {
 	XMLName       xml.Name `xml:"addStation"`

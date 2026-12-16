@@ -2,6 +2,7 @@ package soundtouchweb
 
 import (
 	"encoding/json"
+	"encoding/xml"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -131,7 +132,8 @@ func TestHandlePlayLibrary_XMLShape(t *testing.T) {
 		"account":  "uuid:test-udn/0",
 		"location": "5:audio5:part13:3171:5 TRACK",
 		"type":     "track",
-		"name":     "Great Song"
+		"name":     "Great Song",
+		"container": {"location":"folder&", "offset":0, "name":"Albums"}
 	}`)
 
 	req := httptest.NewRequest("POST", "/api/control/devices/lib-device/library/play", body)
@@ -164,6 +166,7 @@ func TestHandlePlayLibrary_XMLShape(t *testing.T) {
 		`sourceAccount="uuid:test-udn/0"`,
 		`location="5:audio5:part13:3171:5 TRACK"`,
 		`type="track"`,
+		`<mediaItemContainer offset="0"><ContentItem source="STORED_MUSIC" type="" location="folder&amp;" sourceAccount="uuid:test-udn/0"`,
 	} {
 		if !strings.Contains(selectXML, want) {
 			t.Errorf("select XML should contain %q, got:\n%s", want, selectXML)
@@ -209,6 +212,8 @@ func TestHandlePlayLibrary_MissingFields(t *testing.T) {
 	}{
 		{"missing account", `{"location":"5:audio5:part13:3171:5 TRACK"}`},
 		{"missing location", `{"account":"uuid:test-udn/0"}`},
+		{"missing offset", `{"account":"a","location":"t","container":{"location":"p"}}`},
+		{"negative offset", `{"account":"a","location":"t","container":{"location":"p","offset":-1}}`},
 		{"both missing", `{}`},
 	}
 
@@ -347,6 +352,10 @@ func TestHandleLibraryBrowse_RootMapsEntries(t *testing.T) {
 	}
 
 	track := page.Entries[1]
+
+	if c := track.Container; c == nil || c.Location != "4:cont2:150:0:0:" || c.Offset == nil || *c.Offset != 1 {
+		t.Fatalf("unexpected track container: %+v", c)
+	}
 
 	if track.Name != "Great Song" {
 		t.Errorf("track name: expected 'Great Song', got %q", track.Name)
@@ -1110,5 +1119,25 @@ func TestHandleRefreshLibraryServers_UnknownDevice(t *testing.T) {
 
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("expected 404, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestLibraryNowPlayingContext(t *testing.T) {
+	const payload = `<nowPlaying source="STORED_MUSIC">
+		<ContentItem location="track"/>
+		<mediaItemContainer offset="0"><ContentItem location="folder"/></mediaItemContainer>
+		<shuffleSetting>UNKNOWN</shuffleSetting><repeatSetting>REPEAT_ONE</repeatSetting>
+	</nowPlaying>`
+
+	var now models.NowPlaying
+	if err := xml.Unmarshal([]byte(payload), &now); err != nil {
+		t.Fatal(err)
+	}
+
+	parent := now.MediaItemContainer
+	if now.Source != "STORED_MUSIC" || now.ContentItem == nil || now.ContentItem.Location != "track" ||
+		parent == nil || parent.Offset != 0 || parent.ContentItem == nil || parent.ContentItem.Location != "folder" ||
+		now.ShuffleSetting == models.ShuffleOff || now.RepeatSetting != models.RepeatOne {
+		t.Fatalf("unexpected playback context: %+v", now)
 	}
 }

@@ -13,6 +13,7 @@ type NowPlaying struct {
 	Source               string                `xml:"source,attr"`
 	SourceAccount        string                `xml:"sourceAccount,attr,omitempty"`
 	ContentItem          *ContentItem          `xml:"ContentItem,omitempty"`
+	MediaItemContainer   *MediaItemContainer   `xml:"mediaItemContainer,omitempty" json:",omitempty"`
 	Track                string                `xml:"track,omitempty"`
 	Artist               string                `xml:"artist,omitempty"`
 	Album                string                `xml:"album,omitempty"`
@@ -34,6 +35,27 @@ type NowPlaying struct {
 	ConnectionStatusInfo *ConnectionStatusInfo `xml:"connectionStatusInfo,omitempty"`
 }
 
+// UnmarshalXML keeps unknown device settings distinct from an explicit OFF.
+// The standalone enum decoders default unrecognized values to OFF.
+func (np *NowPlaying) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	type wire NowPlaying
+	var data struct {
+		wire
+		Shuffle string `xml:"shuffleSetting"`
+		Repeat  string `xml:"repeatSetting"`
+	}
+
+	if err := d.DecodeElement(&data, &start); err != nil {
+		return err
+	}
+
+	*np = NowPlaying(data.wire)
+	np.ShuffleSetting = ShuffleSetting(data.Shuffle)
+	np.RepeatSetting = RepeatSetting(data.Repeat)
+
+	return nil
+}
+
 // ContentItem represents metadata about the currently playing content
 type ContentItem struct {
 	Source        string `xml:"source,attr"`
@@ -43,6 +65,8 @@ type ContentItem struct {
 	IsPresetable  bool   `xml:"isPresetable,attr"`
 	ItemName      string `xml:"itemName,omitempty"`
 	ContainerArt  string `xml:"containerArt,omitempty"`
+
+	MediaItemContainer *MediaItemContainer `xml:"mediaItemContainer,omitempty" json:",omitempty"`
 }
 
 // ConnectionStatusInfo describes the active Bluetooth connection state.
@@ -214,7 +238,7 @@ const (
 
 // IsEnabled returns true if any repeat mode is enabled
 func (rs RepeatSetting) IsEnabled() bool {
-	return rs != RepeatOff
+	return rs == RepeatOne || rs == RepeatAll
 }
 
 // String returns a human-readable string representation

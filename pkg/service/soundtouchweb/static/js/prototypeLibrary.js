@@ -43,6 +43,13 @@ function confirmsPlayback(response, target, revision, item) {
     const { info, status } = response?.data || {};
     const now = status?.nowPlaying;
     const content = now?.ContentItem;
+    if (item.container) {
+        const context = now?.MediaItemContainer ?? content?.MediaItemContainer;
+        const parent = context?.ContentItem;
+        if (content?.Location !== item.location || context?.Offset !== item.container.offset ||
+            parent?.Location !== item.container.location || parent.Source !== 'STORED_MUSIC' ||
+            parent.SourceAccount !== item.account) return false;
+    }
     return response?.success === true && info?.device_id === target.hardwareId &&
         status?.epoch === target.status.epoch && Number.isSafeInteger(status.revision) &&
         (status.connectivity === 'online' || (!status.connectivity && status.isConnected === true)) &&
@@ -241,6 +248,7 @@ export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
         const canDispatch = () => sameSpeaker() && owner.request === request && !transportBusy();
         const item = { account: owner.server.udn + '/0', location: entry.location,
             type: entry.type || 'track', name: entry.name };
+        if (entry.container && item.type === 'track') item.container = entry.container;
         if (entry.sourceAccount && entry.sourceAccount !== item.account) return;
 
         operation = true;
