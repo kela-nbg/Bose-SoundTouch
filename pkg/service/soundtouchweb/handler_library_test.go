@@ -306,6 +306,12 @@ func TestHandleLibraryBrowse_RootMapsEntries(t *testing.T) {
 		t.Fatalf("unmarshal page: %v", err)
 	}
 
+	if len(page.Entries) == 2 {
+		entry := page.Entries[1]
+		if entry.FolderLocation != "4:cont2:150:0:0:" || entry.FolderOffset == nil || *entry.FolderOffset != 1 {
+			t.Fatalf("wrong parent folder context: %+v", entry)
+		}
+	}
 	if page.TotalItems != 2 {
 		t.Errorf("expected totalItems=2, got %d", page.TotalItems)
 	}
@@ -1110,5 +1116,23 @@ func TestHandleRefreshLibraryServers_UnknownDevice(t *testing.T) {
 
 	if w.Code != http.StatusNotFound {
 		t.Fatalf("expected 404, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestHandlePlayLibrary_FolderOffset(t *testing.T) {
+	speaker, captured := setupSpeakerMock(t, nil)
+	defer speaker.Close()
+	app := newLibraryTestApp(speaker.URL)
+	req := httptest.NewRequest("POST", "/api/control/devices/lib-device/library/play", strings.NewReader(`{"account":"uuid:test-udn/0","location":"song TRACK","type":"track","name":"Song","folderLocation":"album","folderName":"Album","folderOffset":0}`))
+	req = withChiParams(req, map[string]string{"id": "lib-device"})
+	w := httptest.NewRecorder()
+	app.HandlePlayLibrary(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	for _, want := range []string{`location="album"`, `type="dir"`, `offset="0"`, `sourceAccount="uuid:test-udn/0"`} {
+		if !strings.Contains(captured["/select"], want) {
+			t.Errorf("missing %s: %s", want, captured["/select"])
+		}
 	}
 }

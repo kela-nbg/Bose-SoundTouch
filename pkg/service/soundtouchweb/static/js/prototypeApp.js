@@ -155,6 +155,21 @@ function Controls({ device, transports }) {
                 </svg>
             </button>`)}
         </div>
+        ${(actions.shuffle || actions.repeat) && html`<div class="at-library-nav" role="group" aria-label="Wiedergabemodus">
+            ${[['shuffle', actions.shuffle?.enabled ? 'Shuffle: An' : 'Shuffle: Aus'],
+                ['repeat', { REPEAT_OFF: 'Repeat: Aus', REPEAT_ONE: 'Repeat: Titel',
+                    REPEAT_ALL: 'Repeat: Ordner' }[actions.repeat?.mode]]].filter(([name]) => actions[name]).map(([name, label]) => html`
+                <button key=${name} type="button" class="btn-secondary"
+                    aria-label=${label + ' · ' + device.name}
+                    aria-pressed=${name === 'shuffle' ? actions.shuffle.enabled : actions.repeat.mode !== 'REPEAT_OFF'}
+                    disabled=${!transport || busy}
+                    onClick=${() => {
+                        const latest = getDevice(device.id)?.transport;
+                        if (sourceState?.busy || library.busy() || radio.busy() || latest?.identity !== route?.identity ||
+                            controllers.some(controller => controller.isGroupBusy() || (route?.group && controller.isBusy()))) return;
+                        transport.run(latest, name, actions[name], device.id);
+                    }}>${label}</button>`)}
+        </div>`}
         ${message && html`<p class="at-control-status" role="status">${message}</p>`}
         <label class="at-volume" for=${volumeId}>Lautstärke · ${device.name}</label>
         <span class="at-volume-value" aria-hidden="true">${state.value === null ? 'Nicht verfügbar' : `${state.value}%`}</span>

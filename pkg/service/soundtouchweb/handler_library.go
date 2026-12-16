@@ -62,6 +62,9 @@ type libraryEntry struct {
 	SourceAccount string `json:"sourceAccount"`
 	Playable      bool   `json:"playable"`
 	IsDir         bool   `json:"isDir"`
+	FolderLocation string `json:"folderLocation,omitempty"`
+	FolderName     string `json:"folderName,omitempty"`
+	FolderOffset   *int   `json:"folderOffset,omitempty"`
 
 	// IsPresetable reports the speaker's own isPresetable attribute for this
 	// item, which is what says whether it can be saved to a preset slot. It
@@ -594,7 +597,7 @@ func (app *WebApp) HandleLibraryBrowse(w http.ResponseWriter, r *http.Request) {
 			presetable = item.ContentItem.IsPresetable
 		}
 
-		entries = append(entries, libraryEntry{
+		entry := libraryEntry{
 			Name:          item.GetDisplayName(),
 			ArtistName:    item.ArtistName,
 			Type:          item.Type,
@@ -603,7 +606,19 @@ func (app *WebApp) HandleLibraryBrowse(w http.ResponseWriter, r *http.Request) {
 			Playable:      item.Playable == 1,
 			IsDir:         item.Type == "dir",
 			IsPresetable:  presetable,
-		})
+		}
+		// Use the opaque container and absolute offset reported by this speaker,
+		// never infer a parent ID or an index from the filtered/paged UI.
+		if parent := item.MediaItemContainer; item.Type == "track" && parent != nil && parent.OffsetPresent && parent.Offset >= 0 && parent.ContentItem != nil {
+			ci := parent.ContentItem
+			if ci.Source == "STORED_MUSIC" && ci.SourceAccount == account && ci.Location != "" {
+				entry.FolderLocation = ci.Location
+				entry.FolderName = ci.ItemName
+				offset := parent.Offset
+				entry.FolderOffset = &offset
+			}
+		}
+		entries = append(entries, entry)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -644,6 +659,9 @@ func (app *WebApp) HandlePlayLibrary(w http.ResponseWriter, r *http.Request) {
 		Location string `json:"location"`
 		Type     string `json:"type"`
 		Name     string `json:"name"`
+		FolderLocation string `json:"folderLocation"`
+		FolderName string `json:"folderName"`
+		FolderOffset *int `json:"folderOffset"`
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -675,6 +693,18 @@ func (app *WebApp) HandlePlayLibrary(w http.ResponseWriter, r *http.Request) {
 		IsPresetable:  true,
 	}
 
+	// Native folder selection with a start offset is experimental on SoundTouch.
+	// Preserve the existing single-item path when no container was supplied.
+	if req.FolderLocation != "" || req.FolderOffset != nil {
+		if itemType != "track" || req.FolderLocation == "" || req.FolderOffset == nil || *req.FolderOffset < 0 {
+			app.sendError(w, "Invalid library folder context", http.StatusBadRequest)
+			return
+		}
+		ci.Location = req.FolderLocation
+		ci.Type = "dir"
+		ci.ItemName = req.FolderName
+		ci.Offset = req.FolderOffset
+	}
 	logPlaybackRequest("library", deviceID, ci.Source, ci.SourceAccount, ci.Location, ci.ItemName)
 
 	if err := device.Client.SelectContentItem(ci); err != nil {
