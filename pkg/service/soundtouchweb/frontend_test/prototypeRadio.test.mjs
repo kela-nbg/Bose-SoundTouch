@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { detailSources, presetSlots, verifyPresetIsolation } from '../static/js/prototypeContent.js';
+import { detailSources, presetSlots } from '../static/js/prototypeContent.js';
 import { createPrototypeRadio, internetRadioSource, radioActionReason, radioProviderLinks, radioProviders } from '../static/js/prototypeRadio.js';
 
 const station = { name: 'Station', _links: { bmx_playback: { href: '/v1/playback/station/s1', type: 'stationurl' } } };
@@ -165,7 +165,7 @@ test('T06 T20: playback with wrong readback is unverified and provider failures 
 const oldPreset = { Source: 'TUNEIN', Location: '/old', Type: 'stationurl', ItemName: 'Old station' };
 const info = { device_id: 'hw-one', marge_account_uuid: 'test-account', marge_url: 'https://test.invalid' };
 
-async function presetFixture({ occupied, isolated = true, fail = false } = {}) {
+async function presetFixture({ occupied, fail = false } = {}) {
     let confirmedBank = { Preset: occupied ? [{ ID: 2, ContentItem: oldPreset }] : [] };
     let speakerBank = confirmedBank;
     const writes = [];
@@ -187,8 +187,7 @@ async function presetFixture({ occupied, isolated = true, fail = false } = {}) {
             } }] };
         },
     }, {
-        getPresets: () => ({ bankReady: true, presetIdentity: info, slots: presetSlots(confirmedBank) }),
-        verifyIsolation: async () => isolated,
+        getPresets: () => ({ bankReady: true, slots: presetSlots(confirmedBank) }),
         acceptReadback: (_, status) => { confirmedBank = status.presets; },
     });
     await f.radio.search('station');
@@ -244,33 +243,12 @@ test('T14: rejected save never publishes success, and a changed slot is never ov
     assert.match(changed.radio.state().message, /changed/);
 });
 
-test('T16 T18: unproved isolation and changed zone both prevent a store', async () => {
-    const shared = await presetFixture({ isolated: false });
-    shared.radio.chooseSlot(2);
-    await shared.radio.confirmPreset(() => false);
-    assert.equal(shared.writes.length, 0);
-
+test('a changed zone prevents a store', async () => {
     const grouped = await presetFixture();
     grouped.radio.chooseSlot(2);
     grouped.context.device.transport.group = true;
     await grouped.radio.confirmPreset(() => false);
     assert.equal(grouped.writes.length, 0);
-});
-
-test('T16: registry proof is same-origin and requires exactly the selected speaker', async () => {
-    const origin = 'https://test.invalid';
-    const registry = speakers => async (path, options) => {
-        assert.equal(path, '/api/mgmt/accounts/test-account/speakers');
-        assert.equal(options.method, 'GET');
-        return { ok: true, json: async () => ({ speakers }) };
-    };
-    const selected = { deviceId: 'hw-one' };
-    assert.equal(await verifyPresetIsolation(info, origin, registry([selected])), true);
-    assert.equal(await verifyPresetIsolation(info, origin, registry([selected, { deviceId: 'two' }])), false);
-    assert.equal(await verifyPresetIsolation(info, origin, registry([])), false);
-    let read = false;
-    assert.equal(await verifyPresetIsolation(info, 'https://other.invalid', () => { read = true; }), false);
-    assert.equal(read, false);
 });
 
 test('T22: switching device during target verification cancels a queued play', async () => {

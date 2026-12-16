@@ -2,7 +2,6 @@ import { h, render } from 'preact';
 import htm from 'htm';
 import { api } from './api.js';
 import { PrototypeRadioBrowser } from './components/TuneInBrowser.js';
-import { verifyPresetIsolation } from './prototypeContent.js';
 import {
     createPrototypeRadio, internetRadioName, internetRadioSource, radioActionReason, radioContent,
     radioProviderLinks, radioProviders,
@@ -196,7 +195,7 @@ function Grouping() {
     </section>`;
 }
 
-function PhysicalPresets({ presets, assignment, onSlot }) {
+function PhysicalPresets({ presets, assignment, onSlot, speaker }) {
     const assigning = Boolean(assignment);
     const heading = assigning ? 'Speichern · ' + assignment.item.name : 'Presets';
     return html`<section class="at-panel">
@@ -225,6 +224,15 @@ function PhysicalPresets({ presets, assignment, onSlot }) {
                 </button>`;
             })}
         </div>
+        ${!assigning && presets.bankReady && html`<div class="at-radio-toolbar">
+            ${presets.slots.filter(slot => slot.item).map(({ id, item }) => html`
+                <button key=${id} type="button"
+                    disabled=${presets.busy || Boolean(presets.reason) || sourceState?.busy || grouping.busy || radio.busy() || library.busy()}
+                    onClick=${() => {
+                        if (window.confirm('Preset ' + id + ' (' + (item.ItemName || item.Source) + ') auf ' +
+                            speaker + ' und synchronisierten Geräten löschen?')) presets.clear(id, item);
+                    }}>Preset ${id} löschen</button>`)}
+        </div>`}
         ${!assigning && presets.reason && html`<p class="at-muted">${presets.reason}</p>`}
         <p class="at-control-status" role="status">${presets.message}</p>
     </section>`;
@@ -305,7 +313,7 @@ function Detail({ device, transports }) {
                 <${Playback} device=${device} />
                 <${Controls} device=${device} transports=${transports} />
             </section>
-            ${content && html`<${PhysicalPresets} presets=${content.presets} />`}
+            ${content && html`<${PhysicalPresets} presets=${content.presets} speaker=${device.name} />`}
             <${MusicSources} device=${device} items=${content?.sources} />
         </div>`;
 }
@@ -366,8 +374,9 @@ function RadioPage({ device, transports, transportBusy }) {
             <p class="at-muted">${presets?.reason || 'Preset assignment requires a verified physical preset bank.'}</p>`}
         ${assignment && presets && html`
             <div id="at-radio-assignment" tabindex="-1" aria-label="Preset speichern">
+                <p class="at-muted">Änderungen gelten auch für synchronisierte Geräte.</p>
                 <${PhysicalPresets}
-                    presets=${{ ...presets, busy: !assignment.isolated || radio.busy() || radioBusy() ||
+                    presets=${{ ...presets, busy: radio.busy() || radioBusy() ||
                         Boolean(actionReason) }}
                     assignment=${assignment} onSlot=${radio.chooseSlot} />
                 <section class="at-panel">
@@ -375,10 +384,6 @@ function RadioPage({ device, transports, transportBusy }) {
                         ? 'Replace ' + (assignment.slot.item.ItemName || 'the existing preset') +
                             ' in slot ' + assignment.slot.id + ' on ' + device.name + '?'
                         : 'Save to preset ' + assignment.slot.id + ' on ' + device.name + '?'}</p>`}
-                    <p class="at-muted" role="status">${assignment.checking ? 'Checking preset isolation…' :
-                        !assignment.isolated
-                            ? 'Saving is unavailable. The service could not verify a registry containing only this speaker.'
-                            : ''}</p>
                     <div class="at-radio-toolbar">
                         ${assignment.slot && html`<button type="button"
                             disabled=${radio.busy() || radioBusy() || !presets.bankReady ||
@@ -521,7 +526,6 @@ function start() {
     radio = createPrototypeRadio({
         api, getContext: radioContext, acceptReadback, verifyTransport, onChange: () => { if (stopLiveState) showRoute(); },
         getPresets: () => detail?.cardId === detailId() ? detail?.presets : null,
-        verifyIsolation: (info, signal) => verifyPresetIsolation(info, location.origin, fetch, signal),
     });
     stopLiveState = startPrototypeLiveState({
         config: readPrototypeConfig(window),

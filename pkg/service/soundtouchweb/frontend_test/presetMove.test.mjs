@@ -236,3 +236,10 @@ test('a first read failing for another reason is not retried', async () => {
     await assert.rejects(movePreset(options), /newer preset bank/);
     assert.deepEqual(calls, ['conflict']);
 });
+
+test('clearing one duplicate preserves the other copy and unrelated slots', async () => {
+    const remaining = [preset(2), preset(6, { Source: 'STORED_MUSIC', Location: 'playlist' })];
+    const { options, calls } = setup({ before: [preset(1), ...remaining], afterDelete: remaining });
+    await verifyPresetEdit({ ...options, slot: 1, content: null, expected: source });
+    assert.deepEqual(calls, ['read', 'clear 1', 'read']);
+});
