@@ -1,5 +1,5 @@
 import { sourcePath } from './prototypeNavigation.mjs';
-import { saveRadioPreset } from './prototypeContent.js';
+import { editPhysicalPreset } from './prototypeContent.js';
 
 export const radioProviders = {
     tunein: { name: 'TuneIn', route: 'radio', source: 'TUNEIN', search: 'tuneInSearch', play: 'tuneInPlayChecked' },
@@ -95,7 +95,7 @@ async function timedRead(read) {
 }
 
 export function createPrototypeRadio({ api, getContext, verifyTransport, acceptReadback, onChange,
-    verifyIsolation, getPresets, readbackDelays = [0, 1000, 3000] }) {
+    getPresets, readbackDelays = [0, 1000, 3000] }) {
     let session;
     let operation = false;
     const keyOf = ({ device, provider } = {}) => device && JSON.stringify([device.id, provider, device.target?.identity]);
@@ -214,23 +214,19 @@ export function createPrototypeRadio({ api, getContext, verifyTransport, acceptR
         }
     }
 
-    async function choosePreset(item) {
+    function choosePreset(item) {
         const owner = session;
         if (!contains(owner, item) || operation || radioActionReason(getContext().device, owner.provider)) return;
         const content = radioContent(owner.provider, item);
         if (!content) return;
-        const identity = getPresets?.()?.presetIdentity;
-        const assignment = { item, content, checking: Boolean(identity) };
-        update(owner, { assignment, message: '' });
-        const isolated = identity && await timedRead(signal => verifyIsolation(identity, signal));
-        if (owner.assignment === assignment) update(owner, { assignment: { ...assignment, checking: false, isolated } });
+        update(owner, { assignment: { item, content }, message: '' });
     }
 
     function chooseSlot(id) {
         const owner = session;
         const assignment = owner?.assignment;
         const presets = getPresets?.();
-        if (!assignment?.isolated || operation || !presets?.bankReady || !current(owner) ||
+        if (!assignment || operation || !presets?.bankReady || !current(owner) ||
             radioActionReason(getContext().device, owner.provider)) return;
         const slot = presets.slots.find(entry => entry.id === id);
         if (slot) update(owner, { assignment: { ...assignment, slot } });
@@ -239,7 +235,7 @@ export function createPrototypeRadio({ api, getContext, verifyTransport, acceptR
     async function confirmPreset(transportBusy) {
         const owner = session;
         const assignment = owner?.assignment;
-        if (!assignment?.isolated || !assignment.slot || !contains(owner, assignment.item) || operation || transportBusy()) return;
+        if (!assignment?.slot || !contains(owner, assignment.item) || operation || transportBusy()) return;
         const { device } = getContext();
         const { transport, target } = device;
         const isCurrent = () => current(owner) && owner.assignment === assignment &&
@@ -250,10 +246,10 @@ export function createPrototypeRadio({ api, getContext, verifyTransport, acceptR
         update(owner, { message: 'Checking speaker and preset…' });
         try {
             const { name, ...content } = assignment.content;
-            const result = await saveRadioPreset({
+            const result = await editPhysicalPreset({
                 api, target, transport, cardId: device.id, slot: assignment.slot.id,
                 content: { ...content, itemName: name, source: owner.provider.source },
-                expected: assignment.slot.item ?? null, isCurrent, verifyTransport, verifyIsolation, acceptReadback,
+                expected: assignment.slot.item ?? null, isCurrent, verifyTransport, acceptReadback,
                 getSlot: id => getPresets()?.slots.find(slot => slot.id === id),
             });
             update(owner, {

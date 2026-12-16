@@ -104,6 +104,10 @@ function harness(t, overrides = {}) {
                 calls.push(['bank', id, options.headers]);
                 return overrides.bank?.(card) ?? Promise.resolve(reply(card, snapshots[card]));
             },
+            removePreset(id, slot, { headers }) {
+                calls.push(['clear', id, slot, headers]);
+                return overrides.clear?.(idFor(id));
+            },
             keyChecked(id, key) {
                 calls.push(['write', id, key]);
                 return overrides.write?.() ?? Promise.resolve({ success: true });
@@ -368,4 +372,72 @@ test('T18 · a missing write response keeps the guard and an ambiguous failure u
     assert.equal(live.calls.filter(([kind]) => kind === 'readback').length, 1);
     assert.match(live.detail.presets.message, /confirmed/);
     assert.equal(live.writes.length, 1);
+});
+
+test('clearing uses only the selected physical speaker and refreshes its bank without playback', async t => {
+    const cleared = new Set();
+    const live = harness(t, {
+        clear: card => cleared.add(card),
+        bank: card => reply(card, status(card === a ? radio : music, cleared.has(card) ? 2 : 1,
+            cleared.has(card) ? { presets: { Preset: [] } } : {})),
+    });
+    live.snapshot();
+    for (const [card, id, item] of [[a, 'speaker%20A', radio], [b, 'speaker%20B', music]]) {
+        live.route(card);
+        await flush();
+        const view = live.detail.presets;
+        await view.clear(1, item);
+        assert.equal(live.detail.presets.message, 'Preset cleared.');
+        assert.equal(live.detail.presets.slots[0].state, 'Empty');
+        assert.deepEqual(live.calls.slice(-2), [
+            ['clear', id, 1, { 'X-AfterTouch-Preset-Target': config[card], 'X-AfterTouch-Preset-Epoch': '1' }],
+            ['bank', id, { 'X-AfterTouch-Preset-Target': config[card], 'X-AfterTouch-Preset-Epoch': '1' }],
+        ]);
+    }
+    assert.equal(live.calls.filter(([action]) => action === 'clear').length, 2);
+    assert.deepEqual(live.writes, []);
+});
+
+test('a stale preset view cannot clear another speaker', async t => {
+    const live = harness(t);
+    live.snapshot();
+    await flush();
+    const view = live.detail.presets;
+    live.route(b);
+    await flush();
+    await view.clear(1, radio);
+    assert.ok(live.calls.every(([action]) => action === 'bank'));
+});
+
+test('the speaker page offers a separate confirmed delete only for occupied presets', async () => {
+    const app = await readFile(new URL('../static/js/prototypeApp.js', import.meta.url), 'utf8');
+    const view = app.slice(app.indexOf('function PhysicalPresets('), app.indexOf('function MusicSources('));
+    let confirmed = false;
+    let prompt;
+    const render = runInNewContext(view + '\nPhysicalPresets', {
+        html: htm.bind(h), sourceLabel: value => value, artworkURL: () => null, SourceIcon: () => null,
+        window: { confirm: message => { prompt = message; return confirmed; } },
+    });
+    const calls = [];
+    const presets = { slots: presetSlots(bank(music, 6)), bankReady: true, clear: (...args) => calls.push(args) };
+    const props = { presets, speaker: 'Speaker B', playBusy: false, clearBusy: false,
+        onPlay: (...args) => calls.push(args) };
+    const page = render(props);
+    const grid = page.props.children.find(child => child?.props?.class === 'at-preset-grid');
+    grid.props.children[5].props.onClick();
+    assert.deepEqual(calls.splice(0), [[6, music]]);
+    const busy = render({ ...props, clearBusy: true });
+    const blocked = busy.props.children.find(child => child?.props?.class === 'at-radio-toolbar');
+    assert.equal([blocked.props.children].flat()[0].props.disabled, true);
+    const toolbar = page.props.children.find(child => child?.props?.class === 'at-radio-toolbar');
+    const buttons = [toolbar.props.children].flat();
+    assert.equal(buttons.length, 1);
+    assert.equal(buttons[0].props.disabled, false);
+    buttons[0].props.onClick();
+    assert.match(prompt, /Speaker B löschen.*Je nach Sync-Einstellung.*Gesellix.*desselben Kontos/);
+    assert.match(app, /Je nach Sync-Einstellung.*Gesellix.*gespeicherte Presets.*desselben Kontos/);
+    assert.deepEqual(calls, []);
+    confirmed = true;
+    buttons[0].props.onClick();
+    assert.deepEqual(calls, [[6, music]]);
 });
