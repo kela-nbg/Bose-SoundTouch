@@ -416,6 +416,8 @@ test('T19: overview is read-only and detail retains accessible prototype control
     assert.match(controls, /aria-label=\$\{controlLabels\[label\] \+ .*device.name\}/);
     assert.match(controls, /aria-busy=\$\{Boolean\(busy\)\}/);
     assert.match(controls, /disabled=\$\{!actions\[name\] \|\| !transport \|\| busy\}/);
+    assert.doesNotMatch(controls, /Wiedergabe hier nicht steuerbar/);
+    assert.ok(controls.includes('message && html`<p class="at-control-status"'));
     assert.match(controls, /<svg [^>]+aria-hidden="true" focusable="false"/);
     assert.match(controls, /<path d=\$\{controlSymbols\[label\]\}/);
     assert.match(css, /\.at-transport button \{[^}]*min-height: 44px;[^}]*min-width: 44px;/);
@@ -425,4 +427,142 @@ test('T19: overview is read-only and detail retains accessible prototype control
     assert.match(controls, /onInput=.*volume.input/);
     assert.match(controls, /onChange=.*volume.commit/);
     assert.match(index, /preview \? '.*prototypeApp.js' : '.*app.js'/);
+});
+
+const station = { Source: 'RADIO_BROWSER', Location: '/fm4', ItemName: 'FM4', Type: 'stationurl' };
+const playing = { Source: station.Source, PlayStatus: 'PLAY_STATE', ContentItem: station };
+
+function radioHarness(t, reset = {}, grouped = false) {
+    const device = { id: 'b', target: target('b', 5, 1, playing),
+        transport: grouped ? { identity: 'pair', cardId: 'b', group: true, members: ['a', 'b'] }
+            : { identity: 'b', cardId: 'b' } };
+    const state = { device, keys: [], now: playing, bank: [{ ID: 3, ContentItem: station }], verified: true };
+    const root = { childNodes: [] };
+    let page = 'detail';
+    function Mount() {
+        state.controller = usePrototypeTransport(device, () => device, (_, status) => {
+            device.target = { ...device.target, status };
+            state.navigate(page);
+        }, async () => state.verified);
+        return null;
+    }
+    state.navigate = route => { page = route; render(h(Mount, { page }), root); };
+    t.after(() => render(null, root));
+    const reply = status => ok({ info: { device_id: 'b' }, status });
+    t.mock.method(api, 'devicePresets', async (id, { headers }) => {
+        assert.equal(id, 'b');
+        assert.equal(headers['X-AfterTouch-Preset-Target'], 'b');
+        assert.equal(headers['X-AfterTouch-Preset-Epoch'], '1');
+        return reply({ ...device.target.status, revision: device.target.status.revision + 1, presets: { Preset: state.bank } });
+    });
+    t.mock.method(api, 'deviceNowPlaying', async () => {
+        const { revision, nowPlayingRevision } = device.target.status;
+        return reply({ ...device.target.status, revision: revision + 1,
+            nowPlayingRevision: nowPlayingRevision + (state.stale ? 0 : 1), nowPlaying: state.now });
+    });
+    t.mock.method(api, 'keyChecked', async (id, key) => {
+        state.keys.push([id, key]);
+        state.now = key === 'STOP' ? reset : state.result || playing;
+        state.stale = state.staleAfterWrite;
+        return ok();
+    });
+    state.run = async name => {
+        const controller = state.controller;
+        assert.ok(controller.run(device.transport, name, controller.actions[name], grouped ? 'a' : 'b'));
+        await flush();
+        state.navigate(page);
+    };
+    state.navigate(page);
+    return state;
+}
+
+for (const reset of [{}, null, { Source: 'STANDBY' }, { PlayStatus: 'STOP_STATE' }]) {
+    test('confirmed radio STOP survives page change and resumes identical preset after ' + JSON.stringify(reset), async t => {
+        const state = radioHarness(t, reset);
+        await state.run('stop');
+        assert.equal(state.controller.text, 'Playback stopped');
+        for (const route of ['overview', 'library', 'radio', 'radio-browser', 'bluetooth', 'spotify', 'aux']) {
+            state.navigate(route);
+            assert.ok(state.controller.actions.toggle);
+        }
+        await state.run('toggle');
+        assert.deepEqual(state.keys, [['b', 'STOP'], ['b', 'PRESET_3']]);
+        assert.equal(state.controller.text, 'Station playback confirmed');
+        assert.equal(state.controller.actions.toggle, undefined);
+    });
+}
+
+for (const [reason, change] of Object.entries({
+    external: s => { s.now = { ...playing, ContentItem: { ...station, Location: '/other' } }; },
+    source: s => { s.now = { Source: 'AUX', PlayStatus: 'STOP_STATE' }; },
+    account: s => { s.now = { ...playing, SourceAccount: 'other', PlayStatus: 'STOP_STATE' }; },
+    duplicate: s => s.bank.push({ ID: 4, ContentItem: station }),
+    mutation: s => { s.bank[0].ContentItem = { ...station, ItemName: 'Changed' }; },
+    moved: s => { s.bank[0].ID = 5; },
+    stale: s => { s.stale = true; },
+    leader: s => { s.verified = false; },
+})) {
+    test('radio resume refuses ' + reason, async t => {
+        const state = radioHarness(t, {}, reason === 'leader');
+        await state.run('stop');
+        change(state);
+        await state.run('toggle');
+        assert.deepEqual(state.keys, [['b', 'STOP']]);
+        assert.match(state.controller.text, /changed|verified/i);
+    });
+}
+
+for (const reason of ['offline', 'ambiguous', 'epoch', 'device', 'leader', 'group']) {
+    test('radio memory expires on ' + reason + ' even after restoration', async t => {
+        const state = radioHarness(t, {}, true);
+        await state.run('stop');
+        const { target, transport } = state.device;
+        const saved = state.controller.actions.toggle;
+        if (reason === 'offline') state.device.target = { ...target, status: { ...target.status, connectivity: 'offline' } };
+        if (reason === 'ambiguous') state.device.target = null;
+        if (reason === 'epoch') state.device.target = { ...target, status: { ...target.status, epoch: 2 } };
+        if (reason === 'device') state.device.target = { ...target, hardwareId: 'a' };
+        if (reason === 'leader') state.device.transport = { ...transport, cardId: 'a' };
+        if (reason === 'group') state.device.transport = { cardId: 'b', identity: 'b' };
+        state.navigate('overview');
+        Object.assign(state.device, { target, transport });
+        state.navigate('detail');
+        assert.equal(state.controller.actions.toggle, undefined);
+        assert.equal(state.controller.run(transport, 'toggle', saved, 'a'), false);
+        assert.deepEqual(state.keys, [['b', 'STOP']]);
+    });
+}
+
+test('stale STOP readback cannot arm Play', async t => {
+    const state = radioHarness(t);
+    state.staleAfterWrite = true;
+    await state.run('stop');
+    assert.equal(state.controller.actions.toggle, undefined);
+    assert.equal(state.controller.text, 'Stop command unverified');
+});
+
+test('native radio Play checks the station returned by the leader', async t => {
+    const state = radioHarness(t, { ...playing, PlayStatus: 'STOP_STATE', PlayEnabled: {} }, true);
+    await state.run('stop');
+    state.result = { ...playing, ContentItem: { ...station, Location: '/other' } };
+    await state.run('toggle');
+    assert.deepEqual(state.keys, [['b', 'STOP'], ['b', 'PLAY']]);
+    assert.equal(state.controller.text, 'Station playback unverified');
+});
+
+test('a live Radio Browser stream without a preset reconnects through its provider', async t => {
+    const state = radioHarness(t);
+    state.bank = [];
+    const requests = [];
+    t.mock.method(api, 'radioBrowserPlayChecked', async (id, content) => {
+        requests.push([id, content.location, content.type]);
+        state.now = playing;
+        return ok();
+    });
+    await state.run('stop');
+    state.navigate('bluetooth');
+    await state.run('toggle');
+    assert.deepEqual(requests, [['b', '/fm4', 'stationurl']]);
+    assert.deepEqual(state.keys, [['b', 'STOP']]);
+    assert.equal(state.controller.text, 'Station playback confirmed');
 });

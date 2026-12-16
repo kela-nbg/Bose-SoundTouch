@@ -19,7 +19,7 @@ import {
 } from './prototypeNavigation.mjs';
 
 import {
-    confirmedVolume, createPrototypeVolume, muteAction, transportActions, usePrototypeTransport,
+    confirmedVolume, createPrototypeVolume, muteAction, usePrototypeTransport,
 } from './prototypeControls.js';
 
 const sources = [
@@ -129,7 +129,8 @@ function Controls({ device, transports }) {
     const controllers = Object.values(transports);
     const busy = sourceState?.busy || library.busy() || radio.busy() || transport?.busy || controllers.some(controller =>
         controller.isGroupBusy() || (route?.group && controller.busy));
-    const actions = transportActions(leader?.target);
+    const actions = { ...transport?.actions };
+    const message = transport?.text || (!route ? 'Steuerung nicht verfügbar' : '');
     actions.mute = muteAction(device.target, route);
     const buttons = [
         ['previous', 'Previous'], ['toggle', actions.toggle?.action === 'pause' ? 'Pause' : 'Play'],
@@ -155,10 +156,7 @@ function Controls({ device, transports }) {
                 </svg>
             </button>`)}
         </div>
-        <p class="at-control-status" role="status">${transport?.text ||
-            (!route ? 'Steuerung nicht verfügbar' :
-                !buttons.some(([name]) => name !== 'mute' && actions[name])
-                    ? 'Wiedergabe hier nicht steuerbar' : '')}</p>
+        ${message && html`<p class="at-control-status" role="status">${message}</p>`}
         <label class="at-volume" for=${volumeId}>Lautstärke · ${device.name}</label>
         <span class="at-volume-value" aria-hidden="true">${state.value === null ? 'Nicht verfügbar' : `${state.value}%`}</span>
         <input key=${device.target?.identity || 'unavailable'} id=${volumeId}
