@@ -437,6 +437,7 @@ function radioHarness(t, reset = {}, grouped = false) {
         transport: grouped ? { identity: 'pair', cardId: 'b', group: true, members: ['a', 'b'] }
             : { identity: 'b', cardId: 'b' } };
     const state = { device, keys: [], now: playing, bank: [{ ID: 3, ContentItem: station }], verified: true };
+    device.target.status.presets = { Preset: structuredClone(state.bank) };
     const root = { childNodes: [] };
     let page = 'detail';
     function Mount() {
@@ -450,10 +451,11 @@ function radioHarness(t, reset = {}, grouped = false) {
     t.after(() => render(null, root));
     const reply = status => ok({ info: { device_id: 'b' }, status });
     t.mock.method(api, 'devicePresets', async (id, { headers }) => {
+        if (state.bankError) throw new Error('Bank unavailable');
         assert.equal(id, 'b');
         assert.equal(headers['X-AfterTouch-Preset-Target'], 'b');
         assert.equal(headers['X-AfterTouch-Preset-Epoch'], '1');
-        return reply({ ...device.target.status, revision: device.target.status.revision + 1, presets: { Preset: state.bank } });
+        return reply({ ...device.target.status, revision: device.target.status.revision + 1, presets: state.bank === null ? null : { Preset: state.bank } });
     });
     t.mock.method(api, 'deviceNowPlaying', async () => {
         const { revision, nowPlayingRevision } = device.target.status;
@@ -566,3 +568,29 @@ test('a live Radio Browser stream without a preset reconnects through its provid
     assert.deepEqual(state.keys, [['b', 'STOP']]);
     assert.equal(state.controller.text, 'Station playback confirmed');
 });
+
+for (const unavailable of ['rejected', 'missing', 'recovered']) {
+    test('STOP confirms without reading presets when bank is ' + unavailable, async t => {
+        const state = radioHarness(t, { Source: 'STANDBY' });
+        delete state.device.target.status.presets;
+        state.bankError = unavailable !== 'missing';
+        if (!state.bankError) state.bank = null;
+        const original = structuredClone(state.bank);
+        await state.run('stop');
+        assert.equal(api.devicePresets.mock.callCount(), 0);
+        assert.deepEqual(state.keys, [['b', 'STOP']]);
+        assert.equal(state.controller.text, 'Playback stopped');
+        state.navigate('overview');
+        if (unavailable === 'recovered') state.bankError = false;
+        await state.run('toggle');
+        assert.equal(api.devicePresets.mock.callCount(), 1);
+        assert.deepEqual(state.bank, original);
+        if (unavailable === 'recovered') {
+            assert.deepEqual(state.keys, [['b', 'STOP'], ['b', 'PRESET_3']]);
+            assert.equal(state.controller.text, 'Station playback confirmed');
+        } else {
+            assert.deepEqual(state.keys, [['b', 'STOP']]);
+            assert.match(state.controller.text, /Preset changed or could not be uniquely verified/);
+        }
+    });
+}

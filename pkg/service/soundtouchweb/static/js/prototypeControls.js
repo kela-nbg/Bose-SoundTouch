@@ -244,9 +244,9 @@ async function radioCommand({ action, target, current, canSend, verify, onReadba
         (media.PlayEnabled === true || marker(media.PlayEnabled));
     const reconnect = resume && !native(now);
     let slot;
-    if (stopping || (reconnect && resume.slot.id)) {
+    if (reconnect) {
         const bank = await radioSlot(api, current(), stream, onReadback);
-        if (!bank || (resume && (bank.id !== resume.slot.id || bank.key !== resume.slot.key))) {
+        if (!bank || (bank.id && resume.slot && (bank.id !== resume.slot.id || bank.key !== resume.slot.key))) {
             return { text: 'Preset changed or could not be uniquely verified' };
         }
         if (!matches(bank.status.nowPlaying) || !canSend()) return changed;
@@ -276,6 +276,9 @@ async function radioCommand({ action, target, current, canSend, verify, onReadba
     const after = await read(Math.max(before.nowPlayingRevision, current().status.nowPlayingRevision));
     if (!after || !current()) return { text: failure };
     if (stopping && stopped(after.nowPlaying, stream)) {
+        // An existing slot is only a constraint on a future restart. STOP needs no bank request.
+        const known = resolveRadioSlot(before, stream);
+        const slot = known?.id ? { id: known.id, key: known.key } : null;
         return { text: 'Playback stopped', resume: { stream, slot, revision: after.nowPlayingRevision } };
     }
     return { text: !stopping && after.nowPlaying?.PlayStatus === 'PLAY_STATE' &&
