@@ -558,3 +558,64 @@ func TestNowPlaying_NewFields(t *testing.T) {
 		t.Error("Expected IsSeekSupported() to return false")
 	}
 }
+
+func TestNowPlayingDevicePolls(t *testing.T) {
+	const track = `<ContentItem source="STORED_MUSIC" sourceAccount="uuid:server/0" type="track" location="song-42">
+		<itemName>Track 42</itemName></ContentItem>
+		<mediaItemContainer offset="41"><ContentItem source="STORED_MUSIC" sourceAccount="uuid:server/0"
+			type="dir" location="folder-7"><itemName>Jazz &amp; Blues</itemName></ContentItem></mediaItemContainer>
+		<track>Track 42</track><playStatus>PLAY_STATE</playStatus><skipEnabled/><skipPreviousEnabled/>`
+
+	tests := []struct {
+		name, source, body string
+		shuffle            ShuffleSetting
+		repeat             RepeatSetting
+	}{
+		{"dlna", "STORED_MUSIC", track + `<shuffleSetting>SHUFFLE_ON</shuffleSetting>
+			<repeatSetting>REPEAT_ALL</repeatSetting>`, ShuffleOn, RepeatAll},
+		{"standby", "STANDBY", "", "", ""},
+		{"radio", "TUNEIN", `<ContentItem source="TUNEIN" type="stationurl" location="s123"/>
+			<stationName>Radio One</stationName><playStatus>PLAY_STATE</playStatus>`, "", ""},
+		{"off", "STORED_MUSIC", track + `<shuffleSetting>SHUFFLE_OFF</shuffleSetting>
+			<repeatSetting>REPEAT_OFF</repeatSetting>`, ShuffleOff, RepeatOff},
+		{"unknown shuffle", "STORED_MUSIC", track + `<shuffleSetting>UNKNOWN</shuffleSetting>
+			<repeatSetting>REPEAT_ONE</repeatSetting>`, "UNKNOWN", RepeatOne},
+		{"unknown repeat", "STORED_MUSIC", track + `<shuffleSetting>SHUFFLE_ON</shuffleSetting>
+			<repeatSetting>UNKNOWN</repeatSetting>`, ShuffleOn, "UNKNOWN"},
+		{"missing modes", "STORED_MUSIC", track, "", ""},
+	}
+
+	for model, id := range map[string]string{"SoundTouch 10": "001122334455", "Wireless Link Adapter": "AABBCCDDEEFF"} {
+		t.Run(model, func(t *testing.T) {
+			// Reuse the destination to catch stale state across successive polls.
+			var now NowPlaying
+			for _, tt := range tests {
+				payload := `<nowPlaying deviceID="` + id + `" source="` + tt.source + `">` + tt.body + `</nowPlaying>`
+				if err := xml.Unmarshal([]byte(payload), &now); err != nil {
+					t.Fatalf("%s: %v", tt.name, err)
+				}
+				if now.DeviceID != id || now.Source != tt.source || now.ShuffleSetting != tt.shuffle || now.RepeatSetting != tt.repeat {
+					t.Fatalf("%s: unexpected poll result %+v", tt.name, now)
+				}
+				switch tt.source {
+				case "STANDBY":
+					if now.ContentItem != nil || now.MediaItemContainer != nil || now.Track != "" {
+						t.Fatalf("standby retained playback metadata: %+v", now)
+					}
+				case "TUNEIN":
+					if now.StationName != "Radio One" || now.ContentItem == nil || now.ContentItem.Location != "s123" {
+						t.Fatalf("lost radio metadata: %+v", now)
+					}
+				case "STORED_MUSIC":
+					parent := now.MediaItemContainer
+					if now.ContentItem == nil || now.ContentItem.Location != "song-42" || now.Track != "Track 42" ||
+						now.PlayStatus != PlayStatusPlaying || now.SkipEnabled == nil || now.SkipPreviousEnabled == nil ||
+						parent == nil || parent.Offset != 41 || parent.ContentItem == nil ||
+						parent.ContentItem.Location != "folder-7" || parent.ContentItem.ItemName != "Jazz & Blues" {
+						t.Fatalf("%s: lost track or folder context: %+v", tt.name, now)
+					}
+				}
+			}
+		})
+	}
+}
