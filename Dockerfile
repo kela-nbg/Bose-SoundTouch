@@ -23,7 +23,8 @@ RUN go mod download
 # Copy the rest of the source code
 COPY . .
 
-# Build the soundtouch-service
+# Build only the service for the service image
+FROM builder AS service-builder
 RUN if [ "${TARGETARCH}" = "arm" ] && [ -n "${TARGETVARIANT}" ]; then \
       CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOARM=${TARGETVARIANT#v} \
       go build -trimpath -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${DATE}" \
@@ -34,7 +35,8 @@ RUN if [ "${TARGETARCH}" = "arm" ] && [ -n "${TARGETVARIANT}" ]; then \
       -o /soundtouch-service ./cmd/soundtouch-service; \
     fi
 
-# Build the soundtouch-player (formerly soundtouch-web)
+# Build only the player for the player image
+FROM builder AS player-builder
 RUN if [ "${TARGETARCH}" = "arm" ] && [ -n "${TARGETVARIANT}" ]; then \
       CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} GOARM=${TARGETVARIANT#v} \
       go build -trimpath -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${DATE}" \
@@ -59,7 +61,7 @@ RUN addgroup -g 65532 -S aftertouch \
 
 WORKDIR /app
 
-COPY --from=builder /soundtouch-service /app/soundtouch-service
+COPY --from=service-builder /soundtouch-service /app/soundtouch-service
 
 # Verify the binary works on the target platform
 RUN /app/soundtouch-service version || echo "Binary verification complete"
@@ -101,7 +103,7 @@ RUN apk add --no-cache ca-certificates tzdata
 
 WORKDIR /app
 
-COPY --from=builder /soundtouch-player /app/soundtouch-player
+COPY --from=player-builder /soundtouch-player /app/soundtouch-player
 
 ENV PORT=8080
 
