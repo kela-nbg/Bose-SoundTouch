@@ -55,6 +55,8 @@ type libraryServer struct {
 // /navigate endpoint. IsDir is derived from the item type so the frontend
 // can render directory entries differently without an extra string comparison.
 type libraryEntry struct {
+	Container *libraryContainer `json:"container,omitempty"`
+
 	Name          string `json:"name"`
 	ArtistName    string `json:"artistName,omitempty"`
 	Type          string `json:"type"`
@@ -595,6 +597,7 @@ func (app *WebApp) HandleLibraryBrowse(w http.ResponseWriter, r *http.Request) {
 		}
 
 		entries = append(entries, libraryEntry{
+			Container:     libraryParent(item.MediaItemContainer, account),
 			Name:          item.GetDisplayName(),
 			ArtistName:    item.ArtistName,
 			Type:          item.Type,
@@ -619,6 +622,34 @@ func (app *WebApp) HandleLibraryBrowse(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// Keep the opaque parent token and speaker offset together across pages.
+type libraryContainer struct {
+	Offset       *int   `json:"offset"`
+	Location     string `json:"location"`
+	Type         string `json:"type,omitempty"`
+	Name         string `json:"name,omitempty"`
+	IsPresetable bool   `json:"isPresetable"`
+}
+
+func libraryParent(m *models.MediaItemContainer, account string) *libraryContainer {
+	if m == nil || m.Offset < 0 || m.ContentItem == nil {
+		return nil
+	}
+
+	parent := m.ContentItem
+	if parent.Source != "STORED_MUSIC" || parent.SourceAccount != account || parent.Location == "" {
+		return nil
+	}
+
+	return &libraryContainer{
+		Offset:       &m.Offset,
+		Location:     parent.Location,
+		Type:         parent.Type,
+		Name:         parent.ItemName,
+		IsPresetable: parent.IsPresetable,
+	}
+}
+
 // HandlePlayLibrary plays a STORED_MUSIC track on a specific speaker using
 // the speaker's /select endpoint. The request body must contain:
 //   - account  (required) sourceAccount, e.g. "uuid:.../0"
@@ -640,6 +671,8 @@ func (app *WebApp) HandlePlayLibrary(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
+		Container *libraryContainer `json:"container,omitempty"`
+
 		Account  string `json:"account"`
 		Location string `json:"location"`
 		Type     string `json:"type"`
@@ -673,6 +706,25 @@ func (app *WebApp) HandlePlayLibrary(w http.ResponseWriter, r *http.Request) {
 		Type:          itemType,
 		ItemName:      req.Name,
 		IsPresetable:  true,
+	}
+
+	if parent := req.Container; parent != nil {
+		if parent.Offset == nil || *parent.Offset < 0 || parent.Location == "" || itemType != "track" {
+			app.sendError(w, "Invalid track container", http.StatusBadRequest)
+			return
+		}
+
+		ci.MediaItemContainer = &models.MediaItemContainer{
+			Offset: *parent.Offset,
+			ContentItem: &models.ContentItem{
+				Source:        ci.Source,
+				SourceAccount: ci.SourceAccount,
+				Location:      parent.Location,
+				Type:          parent.Type,
+				ItemName:      parent.Name,
+				IsPresetable:  parent.IsPresetable,
+			},
+		}
 	}
 
 	logPlaybackRequest("library", deviceID, ci.Source, ci.SourceAccount, ci.Location, ci.ItemName)

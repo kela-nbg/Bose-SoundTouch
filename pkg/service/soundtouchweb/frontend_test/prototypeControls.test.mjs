@@ -594,3 +594,19 @@ for (const unavailable of ['rejected', 'missing', 'recovered']) {
         }
     });
 }
+
+test('DLNA mode icons reflect reported settings and keys advance one step', () => {
+    for (const [current, next, label] of [['OFF', 'ONE', 'Off'], ['ONE', 'ALL', 'One'], ['ALL', 'OFF', 'All']]) {
+        const now = { ...source, RepeatSetting: 'REPEAT_' + current, ShuffleSetting: 'SHUFFLE_ON' };
+        const actions = transportActions(target('a', 35, 1, now));
+        assert.equal(actions.repeat.label, 'Repeat' + label);
+        assert.equal(actions.repeat.key, 'REPEAT_' + next);
+        assert.equal(actions.shuffle.label, 'ShuffleOn');
+        assert.equal(actions.shuffle.key, 'SHUFFLE_OFF');
+        now.ShuffleSetting = 'SHUFFLE_OFF';
+        assert.equal(transportActions(target('a', 35, 1, now)).shuffle.key, 'SHUFFLE_ON');
+        now.Source = 'SPOTIFY';
+        assert.equal(transportActions(target('a', 35, 1, now)).repeat, undefined);
+    }
+    assert.equal(transportActions(target()).shuffle, undefined);
+});

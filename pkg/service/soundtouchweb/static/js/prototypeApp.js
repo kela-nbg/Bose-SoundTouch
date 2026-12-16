@@ -105,11 +105,18 @@ function currentLibraryDevice() {
 }
 
 const controlLabels = {
+    ShuffleOff: 'Zufallswiedergabe aus', ShuffleOn: 'Zufallswiedergabe an',
+    RepeatOff: 'Wiederholung aus', RepeatOne: 'Einen Titel wiederholen', RepeatAll: 'Alle wiederholen',
     Previous: 'Zurück', Play: 'Abspielen', Pause: 'Pause', Stop: 'Stopp',
     Next: 'Weiter', Mute: 'Stumm', Unmute: 'Ton einschalten',
 };
 
+const shuffleIcon = 'M3 6h3c5 0 7 12 12 12h3m-3-3 3 3-3 3M3 18h3l3-3m6-7 3-2h3m-3-3 3 3-3 3';
+const repeatIcon = 'M3 12V9q0-4 4-4h13l-3-3m3 3-3 3M21 12v3q0 4-4 4H4l3 3m-3-3 3-3';
 const controlSymbols = {
+    ShuffleOn: shuffleIcon, ShuffleOff: shuffleIcon + ' M3 2l18 20',
+    RepeatAll: repeatIcon, RepeatOff: repeatIcon + ' M3 2l18 20',
+    RepeatOne: repeatIcon + ' M10 11l2-2v6',
     Previous: 'M6 5v14 M18 5l-10 7 10 7Z',
     Play: 'M8 5l11 7-11 7Z',
     Pause: 'M9 5v14 M15 5v14',
@@ -135,6 +142,9 @@ function Controls({ device, transports }) {
         ['previous', 'Previous'], ['toggle', actions.toggle?.action === 'pause' ? 'Pause' : 'Play'],
         ['stop', 'Stop'], ['next', 'Next'], ['mute', actions.mute?.action === 'mute-off' ? 'Unmute' : 'Mute'],
     ];
+    for (const mode of ['shuffle', 'repeat']) {
+        if (actions[mode]) buttons.push([mode, actions[mode].label]);
+    }
     const volumeId = 'at-volume-' + device.id;
 
     return html`<div class="at-controls">
