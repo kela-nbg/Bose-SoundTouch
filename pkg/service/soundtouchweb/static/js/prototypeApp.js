@@ -195,7 +195,7 @@ function Grouping() {
     </section>`;
 }
 
-function PhysicalPresets({ presets, assignment, onSlot, speaker }) {
+function PhysicalPresets({ presets, assignment, onSlot, speaker, onPlay, playBusy, clearBusy }) {
     const assigning = Boolean(assignment);
     const heading = assigning ? 'Speichern · ' + assignment.item.name : 'Presets';
     return html`<section class="at-panel">
@@ -210,8 +210,8 @@ function PhysicalPresets({ presets, assignment, onSlot, speaker }) {
                     aria-current=${active ? 'true' : undefined}
                     aria-pressed=${assigning ? assignment.slot?.id === id : undefined}
                     disabled=${assigning ? !presets.bankReady || presets.busy :
-                        state !== 'Ready' || Boolean(presets.reason) || presets.busy || sourceState?.busy}
-                    onClick=${() => assigning ? onSlot(id) : !sourceState?.busy && stopLiveState?.selectPreset(id, item)}>
+                        state !== 'Ready' || Boolean(presets.reason) || presets.busy || playBusy}
+                    onClick=${() => assigning ? onSlot(id) : onPlay(id, item)}>
                     <span class="at-muted at-preset-number">Preset ${id}</span>
                     <span class="at-preset-media" aria-hidden="true">
                         ${art ? html`<img class="at-preset-art" src=${art} alt="" referrerpolicy="no-referrer" />`
@@ -227,10 +227,10 @@ function PhysicalPresets({ presets, assignment, onSlot, speaker }) {
         ${!assigning && presets.bankReady && html`<div class="at-radio-toolbar">
             ${presets.slots.filter(slot => slot.item).map(({ id, item }) => html`
                 <button key=${id} type="button"
-                    disabled=${presets.busy || Boolean(presets.reason) || sourceState?.busy || grouping.busy || radio.busy() || library.busy()}
+                    disabled=${presets.busy || Boolean(presets.reason) || clearBusy}
                     onClick=${() => {
                         if (window.confirm('Preset ' + id + ' (' + (item.ItemName || item.Source) + ') auf ' +
-                            speaker + ' und synchronisierten Geräten löschen?')) presets.clear(id, item);
+                            speaker + ' löschen? Je nach Sync-Einstellung übernimmt Gesellix die Löschung auch für andere Geräte desselben Kontos.')) presets.clear(id, item);
                     }}>Preset ${id} löschen</button>`)}
         </div>`}
         ${!assigning && presets.reason && html`<p class="at-muted">${presets.reason}</p>`}
@@ -313,7 +313,10 @@ function Detail({ device, transports }) {
                 <${Playback} device=${device} />
                 <${Controls} device=${device} transports=${transports} />
             </section>
-            ${content && html`<${PhysicalPresets} presets=${content.presets} speaker=${device.name} />`}
+            ${content && html`<${PhysicalPresets} presets=${content.presets} speaker=${device.name}
+                playBusy=${Boolean(sourceState?.busy)}
+                onPlay=${(id, item) => !sourceState?.busy && stopLiveState?.selectPreset(id, item)}
+                clearBusy=${Boolean(sourceState?.busy || grouping.busy || radio.busy() || library.busy())} />`}
             <${MusicSources} device=${device} items=${content?.sources} />
         </div>`;
 }
@@ -374,7 +377,7 @@ function RadioPage({ device, transports, transportBusy }) {
             <p class="at-muted">${presets?.reason || 'Preset assignment requires a verified physical preset bank.'}</p>`}
         ${assignment && presets && html`
             <div id="at-radio-assignment" tabindex="-1" aria-label="Preset speichern">
-                <p class="at-muted">Änderungen gelten auch für synchronisierte Geräte.</p>
+                <p class="at-muted">Je nach Sync-Einstellung übernimmt Gesellix gespeicherte Presets auch für andere Geräte desselben Kontos.</p>
                 <${PhysicalPresets}
                     presets=${{ ...presets, busy: radio.busy() || radioBusy() ||
                         Boolean(actionReason) }}

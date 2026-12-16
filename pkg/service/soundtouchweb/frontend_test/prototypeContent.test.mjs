@@ -413,18 +413,29 @@ test('the speaker page offers a separate confirmed delete only for occupied pres
     const app = await readFile(new URL('../static/js/prototypeApp.js', import.meta.url), 'utf8');
     const view = app.slice(app.indexOf('function PhysicalPresets('), app.indexOf('function MusicSources('));
     let confirmed = false;
-    const idle = { busy: () => false };
+    let prompt;
     const render = runInNewContext(view + '\nPhysicalPresets', {
         html: htm.bind(h), sourceLabel: value => value, artworkURL: () => null, SourceIcon: () => null,
-        sourceState: {}, grouping: {}, radio: idle, library: idle, window: { confirm: () => confirmed },
+        window: { confirm: message => { prompt = message; return confirmed; } },
     });
     const calls = [];
     const presets = { slots: presetSlots(bank(music, 6)), bankReady: true, clear: (...args) => calls.push(args) };
-    const page = render({ presets, speaker: 'Speaker B' });
+    const props = { presets, speaker: 'Speaker B', playBusy: false, clearBusy: false,
+        onPlay: (...args) => calls.push(args) };
+    const page = render(props);
+    const grid = page.props.children.find(child => child?.props?.class === 'at-preset-grid');
+    grid.props.children[5].props.onClick();
+    assert.deepEqual(calls.splice(0), [[6, music]]);
+    const busy = render({ ...props, clearBusy: true });
+    const blocked = busy.props.children.find(child => child?.props?.class === 'at-radio-toolbar');
+    assert.equal([blocked.props.children].flat()[0].props.disabled, true);
     const toolbar = page.props.children.find(child => child?.props?.class === 'at-radio-toolbar');
     const buttons = [toolbar.props.children].flat();
     assert.equal(buttons.length, 1);
+    assert.equal(buttons[0].props.disabled, false);
     buttons[0].props.onClick();
+    assert.match(prompt, /Speaker B löschen.*Je nach Sync-Einstellung.*Gesellix.*desselben Kontos/);
+    assert.match(app, /Je nach Sync-Einstellung.*Gesellix.*gespeicherte Presets.*desselben Kontos/);
     assert.deepEqual(calls, []);
     confirmed = true;
     buttons[0].props.onClick();
