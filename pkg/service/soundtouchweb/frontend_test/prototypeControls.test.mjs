@@ -610,3 +610,15 @@ test('DLNA mode icons reflect reported settings and keys advance one step', () =
     }
     assert.equal(transportActions(target()).shuffle, undefined);
 });
+
+test('missing or unknown DLNA modes leave the other reported control available', () => {
+    for (const value of [undefined, '', 'UNKNOWN']) {
+        const actions = settings => transportActions(target('a', 35, 1, { ...source, ...settings }));
+        const repeat = actions({ ShuffleSetting: value, RepeatSetting: 'REPEAT_ONE' });
+        assert.equal(repeat.shuffle, undefined);
+        assert.equal(repeat.repeat.label, 'RepeatOne');
+        const shuffle = actions({ ShuffleSetting: 'SHUFFLE_OFF', RepeatSetting: value });
+        assert.equal(shuffle.repeat, undefined);
+        assert.equal(shuffle.shuffle.label, 'ShuffleOff');
+    }
+});

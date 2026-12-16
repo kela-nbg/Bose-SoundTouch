@@ -38,9 +38,10 @@ type NowPlaying struct {
 // UnmarshalXML keeps unknown device settings distinct from an explicit OFF.
 // The standalone enum decoders default unrecognized values to OFF.
 func (np *NowPlaying) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
-	type wire NowPlaying
+	// Keep the embedded field exported so encoding/xml can set it via reflection.
+	type Wire NowPlaying
 	var data struct {
-		wire
+		Wire
 		Shuffle string `xml:"shuffleSetting"`
 		Repeat  string `xml:"repeatSetting"`
 	}
@@ -49,7 +50,7 @@ func (np *NowPlaying) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error
 		return err
 	}
 
-	*np = NowPlaying(data.wire)
+	*np = NowPlaying(data.Wire)
 	np.ShuffleSetting = ShuffleSetting(data.Shuffle)
 	np.RepeatSetting = RepeatSetting(data.Repeat)
 
