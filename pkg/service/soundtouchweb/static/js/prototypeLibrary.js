@@ -50,7 +50,10 @@ function confirmsPlayback(response, target, revision, item) {
         (!now?.DeviceID || now.DeviceID === target.hardwareId) && now?.PlayStatus === 'PLAY_STATE' &&
         now.Source === 'STORED_MUSIC' && (!content?.Source || content.Source === now.Source) &&
         (content?.SourceAccount || now.SourceAccount) === item.account &&
-        (content?.Location || now.StationLocation) === item.location;
+        (item.folderLocation
+            ? (content?.Location || now.StationLocation) === item.folderLocation &&
+                (now.Offset ?? content?.Offset) === item.folderOffset && now.Track === item.name
+            : (content?.Location || now.StationLocation) === item.location);
 }
 
 const unavailable = 'Offline browsing is unavailable. The same ready server could not be verified on another speaker.';
@@ -242,6 +245,13 @@ export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
         const item = { account: owner.server.udn + '/0', location: entry.location,
             type: entry.type || 'track', name: entry.name };
         if (entry.sourceAccount && entry.sourceAccount !== item.account) return;
+        // The firmware supplies this context, even when the displayed list is paginated or filtered.
+        if (entry.type === 'track' && typeof entry.folderLocation === 'string' && entry.folderLocation.trim() &&
+            Number.isSafeInteger(entry.folderOffset) && entry.folderOffset >= 0) {
+            item.folderLocation = entry.folderLocation;
+            item.folderName = entry.folderName || owner.stack.at(-1)?.label || '';
+            item.folderOffset = entry.folderOffset;
+        }
 
         operation = true;
         let timer;

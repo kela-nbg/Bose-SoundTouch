@@ -29,6 +29,18 @@ export function transportActions(target) {
     }
     actions.stop = { action: 'stop', key: 'STOP' };
     if (state !== 'BUFFERING_STATE') {
+        if (source === 'STORED_MUSIC') {
+            if (['SHUFFLE_OFF', 'SHUFFLE_ON'].includes(now.ShuffleSetting)) {
+                const enabled = now.ShuffleSetting === 'SHUFFLE_ON';
+                actions.shuffle = { action: enabled ? 'shuffle-off' : 'shuffle-on',
+                    key: enabled ? 'SHUFFLE_OFF' : 'SHUFFLE_ON', enabled };
+            }
+            const nextRepeat = { REPEAT_OFF: 'REPEAT_ALL', REPEAT_ALL: 'REPEAT_ONE', REPEAT_ONE: 'REPEAT_OFF' };
+            if (Object.hasOwn(nextRepeat, now.RepeatSetting)) {
+                const key = nextRepeat[now.RepeatSetting];
+                actions.repeat = { action: key.toLowerCase().replace('_', '-'), key, mode: now.RepeatSetting };
+            }
+        }
         if (now.SkipPreviousEnabled === true || marker(now.SkipPreviousEnabled)) {
             actions.previous = { action: 'previous-track', key: 'PREV_TRACK',
                 expected: trackSkipExpectation(now, true) };

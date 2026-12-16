@@ -40,6 +40,23 @@ type MediaItemContainer struct {
 	XMLName     xml.Name     `xml:"mediaItemContainer"`
 	Offset      int          `xml:"offset,attr"`
 	ContentItem *ContentItem `xml:"ContentItem,omitempty"`
+	OffsetPresent bool `xml:"-" json:"-"`
+}
+
+// UnmarshalXML distinguishes a real zero offset from a missing offset.
+func (m *MediaItemContainer) UnmarshalXML(d *xml.Decoder, start xml.StartElement) error {
+	type wire MediaItemContainer
+	var value wire
+	if err := d.DecodeElement(&value, &start); err != nil {
+		return err
+	}
+	*m = MediaItemContainer(value)
+	for _, attr := range start.Attr {
+		if attr.Name.Local == "offset" {
+			m.OffsetPresent = true
+		}
+	}
+	return nil
 }
 
 // AddStationRequest represents a request to add a station

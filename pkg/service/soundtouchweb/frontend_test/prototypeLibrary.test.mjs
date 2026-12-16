@@ -546,3 +546,25 @@ test('T03/T05/T11/T13 shared Library templates render actionable server, folder 
     assert.equal(f.state().stack.at(-1).location, folder.location);
     assert.ok(!f.calls.some(([name]) => name === 'play'));
 });
+
+test('native folder playback uses the reported offset and confirms the selected track', async () => {
+    const contextual = { ...track, folderLocation: folder.location, folderName: folder.name, folderOffset: 7 };
+    const f = fixture({ browse: () => page([contextual], 30) });
+    f.endpoints.nowPlaying = () => f.reply({ nowPlaying: {
+        DeviceID: 'ONE', Source: 'STORED_MUSIC', PlayStatus: 'PLAY_STATE',
+        ContentItem: { SourceAccount: 'disk/0', Location: folder.location }, Track: track.name, Offset: 7,
+    } });
+    await f.start();
+    await f.play(contextual);
+    assert.deepEqual(f.calls.find(c => c[0] === 'play')[2], {
+        account: 'disk/0', location: track.location, type: 'track', name: track.name,
+        folderLocation: folder.location, folderName: folder.name, folderOffset: 7,
+    });
+    assert.equal(f.state().message, 'Playback confirmed.');
+    f.endpoints.nowPlaying = () => f.reply({ nowPlaying: {
+        DeviceID: 'ONE', Source: 'STORED_MUSIC', PlayStatus: 'PLAY_STATE',
+        ContentItem: { SourceAccount: 'disk/0', Location: folder.location }, Track: 'Wrong track', Offset: 0,
+    } });
+    await f.play(contextual);
+    assert.equal(f.state().message, 'Playback unverified.');
+});

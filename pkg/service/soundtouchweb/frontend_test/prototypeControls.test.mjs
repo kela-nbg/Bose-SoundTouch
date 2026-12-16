@@ -594,3 +594,14 @@ for (const unavailable of ['rejected', 'missing', 'recovered']) {
         }
     });
 }
+
+test('DLNA shuffle and repeat follow confirmed device settings', () => {
+    const mode = { Source: 'STORED_MUSIC', PlayStatus: 'PLAY_STATE', ShuffleSetting: 'SHUFFLE_OFF', RepeatSetting: 'REPEAT_OFF' };
+    const actions = settings => transportActions(target('a', 35, 1, { ...mode, ...settings }));
+    assert.equal(actions({}).shuffle.key, 'SHUFFLE_ON');
+    assert.equal(actions({ ShuffleSetting: 'SHUFFLE_ON' }).shuffle.key, 'SHUFFLE_OFF');
+    assert.equal(actions({}).repeat.key, 'REPEAT_ALL');
+    assert.equal(actions({ RepeatSetting: 'REPEAT_ALL' }).repeat.key, 'REPEAT_ONE');
+    assert.equal(actions({ RepeatSetting: 'REPEAT_ONE' }).repeat.key, 'REPEAT_OFF');
+    assert.equal(actions({ Source: 'TUNEIN' }).shuffle, undefined);
+});

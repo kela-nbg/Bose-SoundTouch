@@ -28,6 +28,7 @@ type NowPlaying struct {
 	SeekSupported        *SeekSupported        `xml:"seekSupported,omitempty"`
 	StreamType           string                `xml:"streamType,omitempty"`
 	TrackID              string                `xml:"trackID,omitempty"`
+	Offset               *int                  `xml:"offset,omitempty" json:",omitempty"`
 	Position             *Position             `xml:"position,omitempty"`
 	Description          string                `xml:"description,omitempty"`
 	StationLocation      string                `xml:"stationLocation,omitempty"`
@@ -43,6 +44,7 @@ type ContentItem struct {
 	IsPresetable  bool   `xml:"isPresetable,attr"`
 	ItemName      string `xml:"itemName,omitempty"`
 	ContainerArt  string `xml:"containerArt,omitempty"`
+	Offset        *int   `xml:"offset,attr,omitempty" json:",omitempty"`
 }
 
 // ConnectionStatusInfo describes the active Bluetooth connection state.
