@@ -28,3 +28,11 @@ func TestDLNASessionAdapter(t *testing.T) {
 		t.Fatal("accepted invalid source response")
 	}
 }
+
+func TestDLNAStatusIdentity(t *testing.T) {
+	info := client.AVTransportInfo{Status: "OK"}
+	pos := client.AVPositionInfo{TrackURI: "http://music/a"}
+	if _, err := playbackReading(info, pos, strings.NewReader(`<nowPlaying deviceID="B" source="UPNP"/>`), "A"); err == nil {
+		t.Fatal("accepted another speaker's playback")
+	}
+}

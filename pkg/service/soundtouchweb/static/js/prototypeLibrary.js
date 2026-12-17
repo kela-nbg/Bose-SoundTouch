@@ -14,13 +14,19 @@ async function read(request) {
     }
 }
 
+export function dlnaMetadata(entry) {
+    const seconds = entry.duration;
+    const duration = seconds > 0 ? Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') : '';
+    return [entry.artist || entry.albumArtist, entry.album, duration].filter(Boolean).join(' · ');
+}
+
 export function libraryMetadata(entry) {
     return entry.isDir ? 'Folder' : entry.type || 'Media';
 }
 
 export function filterLibraryEntries(entries, query) {
     const term = query.trim().toLowerCase();
-    return entries.filter(entry => [entry.name, libraryMetadata(entry)]
+    return entries.filter(entry => [entry.name, libraryMetadata(entry), entry.artistName, entry.album]
         .some(value => value?.toLowerCase().includes(term)));
 }
 
@@ -63,7 +69,7 @@ function confirmsPlayback(response, target, revision, item) {
 const unavailable = 'Offline browsing is unavailable. The same ready server could not be verified on another speaker.';
 const readyServer = server => server.ready && server.registered === true;
 
-export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
+export function createPrototypeLibrary({ api, dlna, getDevice, getRelay = () => null,
     verifyTransport, acceptReadback, onChange, onNavigate }) {
     let session;
     let operation = false;
@@ -181,7 +187,9 @@ export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
         const account = owner.server.udn + '/0';
         update(owner, { request, stack, entries, cached: false, loading: true, error: '',
             ...(!append && { total: 0, filter: '' }) });
-        const response = await read(() => api.libraryBrowse(owner.id, {
+        const response = dlna ? await api.dlnaCommand(readTarget(getDevice()), {
+            action: 'browse', server: owner.server.udn, parent: frame.location || '0',
+        }).catch(() => null) : await read(() => api.libraryBrowse(owner.id, {
             account, location: frame.location, type: frame.type,
             ...(append && { start: entries.length + 1 }),
         }));
@@ -196,7 +204,8 @@ export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
                 ? 'Could not load more items. Try again.' : 'Could not open this folder. Try Reload folder.' });
             return;
         }
-        const page = response.data.entries;
+        const page = dlna ? response.data.entries.map(entry => ({ ...entry, artistName: dlnaMetadata(entry) }))
+            : response.data.entries;
         const combined = [...entries, ...page];
         update(owner, { loading: false, entries: combined, loaded: { key, entries: combined },
             total: page.length ? Math.max(combined.length, response.data.totalItems || 0) : combined.length });
@@ -241,6 +250,7 @@ export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
             libraryPlaybackReason(device) || transportBusy()) return;
 
         const { target, transport } = device;
+        const generation = dlna?.state()?.generation;
         const request = owner.request;
         const navigation = owner.navigation;
         const sameView = () => current(owner) && owner.navigation === navigation;
@@ -257,6 +267,12 @@ export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
             update(owner, { message: 'Checking speaker…' });
             if (!await read(() => verifyTransport(device.id, transport)) || !canDispatch()) {
                 if (sameView()) update(owner, { message: 'Playback cancelled. Target or folder could not be verified.' });
+                return;
+            }
+            if (dlna) {
+                const ok = await dlna.run(target, { action: 'select', generation,
+                    server: owner.server.udn, parent: owner.stack.at(-1).location || '0', item: entry.location });
+                if (sameView()) update(owner, { message: ok ? '' : 'Wiedergabe nicht bestätigt. Bitte erneut versuchen.' });
                 return;
             }
             const revision = getDevice().target.status.nowPlayingRevision;
@@ -290,4 +306,53 @@ export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
     return { sync, restore, refresh, openServer: server => selectServer(server, false), showServers, navTo, openFolder, loadMore, play,
         setFilter: filter => { if (session) update(session, { filter }); },
         state: () => session, busy: () => operation };
+}
+
+// Keep only the server's current display snapshot. No local queue or end timer.
+export function createDLNAController(api, onChange) {
+    let snapshot, disposed = false, busy = false, message = '';
+    function accept(response) {
+        const next = response?.data;
+        if (disposed || !response?.success || !Number.isSafeInteger(next?.generation) ||
+            next.generation < (snapshot?.generation ?? 0)) return false;
+        if (next.generation === snapshot?.generation) return true;
+        snapshot = next;
+        onChange();
+        return true;
+    }
+    async function refresh() {
+        try {
+            return accept(await api.dlnaStatus());
+        } catch {
+            return false;
+        }
+    }
+    async function run(target, command) {
+        if (disposed || busy || !snapshot || command.generation !== snapshot.generation ||
+            (command.action !== 'select' && target.hardwareId !== snapshot.device)) return false;
+        busy = true;
+        message = '';
+        onChange();
+        try {
+            return accept(await api.dlnaCommand(target, command));
+        } catch {
+            message = 'Wiedergabe nicht bestätigt.';
+            await refresh();
+            return false;
+        } finally {
+            busy = false;
+            if (!disposed) onChange();
+        }
+    }
+    return { refresh, run, state: () => snapshot, busy: () => busy, message: () => message,
+        dispose: () => { disposed = true; } };
+}
+
+export function dlnaActions(view) {
+    return {
+        previous: { action: 'previous' }, next: { action: 'next' }, stop: { action: 'stop' },
+        toggle: { action: view.state === 'playing' ? 'pause' : 'play' },
+        shuffle: { action: 'shuffle', label: view.shuffle ? 'ShuffleOn' : 'ShuffleOff' },
+        repeat: { action: 'repeat', label: ['RepeatOff', 'RepeatAll', 'RepeatOne'][view.repeat] },
+    };
 }

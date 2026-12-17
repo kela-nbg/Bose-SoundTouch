@@ -44,6 +44,7 @@ func (app *WebApp) MountWeb(r chi.Router, discoveryService *discovery.UnifiedDis
 	// chi's static-over-param precedence.
 	r.Route("/api/control", func(r chi.Router) {
 		r.Get("/version", app.HandleAPIVersion)
+		r.Get("/dlna", app.handleDLNAStatus)
 
 		// What this service has seen stored or played, which is what the
 		// preset editor picks from (issue 754). Service-wide, not
@@ -101,6 +102,7 @@ func (app *WebApp) MountWeb(r chi.Router, discoveryService *discovery.UnifiedDis
 
 			r.Route("/{id}", func(r chi.Router) {
 				r.Get("/", app.HandleAPIDevice)
+				r.Post("/dlna", app.handleDLNA)
 				r.Delete("/", app.HandleDeleteDevice)
 				r.Route("/settings", func(r chi.Router) {
 					r.Get("/", app.HandleGetDeviceSettings)

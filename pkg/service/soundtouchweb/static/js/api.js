@@ -251,6 +251,11 @@ export const api = {
         headers: JSON_HEADERS,
         body: JSON.stringify({ text }),
     }),
+    dlnaStatus: () => checkedReq('/api/control/dlna', { cache: 'no-store', signal: AbortSignal.timeout(10000) }),
+    dlnaCommand: (target, command) => checkedReq(`/api/control/devices/${target.id}/dlna`, {
+        method: 'POST', headers: JSON_HEADERS,
+        body: JSON.stringify({ ...command, device: target.hardwareId, epoch: target.status.epoch }),
+    }),
     libraryDiscover: (timeout) => req(`/api/control/providers/library/servers${timeout ? `?timeout=${timeout}` : ''}`),
     libraryServers: (id) => req(`/api/control/devices/${id}/library/servers`),
     libraryAddServer: (id, body) => req(`/api/control/devices/${id}/library/servers`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(body) }),
