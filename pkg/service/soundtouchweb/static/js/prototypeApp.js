@@ -7,7 +7,7 @@ import {
     radioProviderLinks, radioProviders,
 } from './prototypeRadio.js';
 import { DeviceLibrary } from './components/Library.js';
-import { createPrototypeLibrary, libraryPlaybackReason } from './prototypeLibrary.js';
+import { createDLNAController, dlnaActions, dlnaMetadata, createPrototypeLibrary, libraryPlaybackReason } from './prototypeLibrary.js';
 import { SourceIcon } from './sourceIcons.js';
 import { mergeDevicesSnapshot, mergeStatusUpdate } from './app.js';
 import { artworkURL, devices as cards, readPrototypeConfig, sources as baseSources, startPrototypeLiveState } from './prototypeData.js';
@@ -55,7 +55,21 @@ function Reachability({ device }) {
     </span>`;
 }
 
-function Playback({ device: { playback: { title, artist, album, station, artwork, source, playStatus } } }) {
+let dlna, pollTimer;
+
+function sessionFor(device) {
+    const view = dlna?.state();
+    return view?.track && view.device === device.target?.hardwareId ? view : null;
+}
+
+function Playback({ device }) {
+    const view = device.target && sessionFor(device);
+    const track = view?.track;
+    const { title, artist, album, station, artwork, source, playStatus } = track ? {
+        title: track.name, artist: dlnaMetadata(track), source: 'UPNP',
+        artwork: artworkURL({ Art: { URL: track.art } }),
+        playStatus: ({ playing: 'Läuft', paused: 'Pausiert', stopped: 'Gestoppt', error: 'Fehler' })[view.state],
+    } : device.playback;
     const sourceName = sources.find(({ type }) => type === source)?.name || sourceLabel(source);
     const status = playLabels[playStatus] || playStatus;
 
@@ -133,10 +147,12 @@ function Controls({ device, transports }) {
     const transport = transports[route?.cardId];
     const leader = getDevice(route?.cardId);
     const controllers = Object.values(transports);
-    const busy = sourceState?.busy || library.busy() || radio.busy() || transport?.busy || controllers.some(controller =>
+    const busy = dlna.busy() || sourceState?.busy || library.busy() || radio.busy() || transport?.busy || controllers.some(controller =>
         controller.isGroupBusy() || (route?.group && controller.busy));
-    const actions = { ...transport?.actions };
-    const message = transport?.text || (!route ? 'Steuerung nicht verfügbar' : '');
+    const view = device.target && sessionFor(device);
+    const actions = view ? (libraryPlaybackReason(device) ? {} : dlnaActions(view)) : { ...transport?.actions };
+    const message = view ? dlna.message() || [view.shuffle ? 'Zufall an' : 'Zufall aus',
+        ['Wiederholung aus', 'Alle wiederholen', 'Einen Titel wiederholen'][view.repeat]].join(' · ') : transport?.text || (!route ? 'Steuerung nicht verfügbar' : '');
     actions.mute = muteAction(device.target, route);
     const buttons = [
         ['previous', 'Previous'], ['toggle', actions.toggle?.action === 'pause' ? 'Pause' : 'Play'],
@@ -158,6 +174,12 @@ function Controls({ device, transports }) {
                     const latest = getDevice(device.id)?.transport;
                     if (sourceState?.busy || library.busy() || radio.busy() || latest?.identity !== route?.identity ||
                         controllers.some(controller => controller.isGroupBusy() || (route?.group && controller.isBusy()))) return;
+                    if (view && name !== 'mute') {
+                        if (!libraryPlaybackReason(getDevice(device.id))) {
+                            dlna.run(device.target, { generation: view.generation, action: actions[name].action });
+                        }
+                        return;
+                    }
                     transport?.run(latest, name, actions[name], device.id);
                 }}>
                 <svg class="at-control-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -427,7 +449,7 @@ function Prototype() {
         [second.id]: usePrototypeTransport(getDevice(second.id), () => getDevice(second.id), acceptReadback, verifyTransport),
     };
     const route = resolveRoute(location.hash, devices, sources);
-    const transportBusy = () => sourceState?.busy || Object.values(transports).some(controller => controller.isBusy());
+    const transportBusy = () => dlna.busy() || sourceState?.busy || Object.values(transports).some(controller => controller.isBusy());
     const radioView = radio.state();
     const missingDevice = route.level === 0 &&
         location.hash.startsWith('#/devices/');
@@ -529,7 +551,14 @@ function start() {
         onChange: showRoute,
         onReadback: acceptReadback,
     })]));
+    dlna = createDLNAController(api, () => { if (stopLiveState) showRoute(); });
+    const controller = dlna;
+    async function pollSession() {
+        await controller.refresh();
+        if (dlna === controller && stopLiveState) pollTimer = setTimeout(pollSession, 1500);
+    }
     library = createPrototypeLibrary({
+        dlna,
         api, getDevice: currentLibraryDevice, verifyTransport, acceptReadback,
         getRelay: cardId => devices.find(device =>
             device.id !== cardId && device.reach === 'Online' && device.target)?.target,
@@ -559,6 +588,7 @@ function start() {
             showRoute();
         },
     });
+    pollSession();
     previousScrollRestoration = history.scrollRestoration;
     history.scrollRestoration = 'manual';
     window.addEventListener('hashchange', onRouteChange);
@@ -569,6 +599,8 @@ function start() {
 
 window.addEventListener('pagehide', () => {
     recordScroll();
+    clearTimeout(pollTimer);
+    dlna?.dispose();
     stopLiveState?.();
     stopLiveState = undefined;
     library.sync(null);

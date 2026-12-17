@@ -3,6 +3,7 @@ package dlna
 import (
 	"context"
 	"errors"
+	"math/rand/v2"
 	"slices"
 	"sync"
 	"testing"
@@ -63,7 +64,7 @@ func sessionOK(t *testing.T, err error) {
 
 func sessionFixture(t *testing.T, index int) (*Session, *testRenderer) {
 	t.Helper()
-	s, f := NewSession(), &testRenderer{}
+	s, f := NewSessionWithSource(rand.NewPCG(42, 17)), &testRenderer{}
 	s.manual = true
 	folder := sessionFolder()
 	sessionOK(t, s.Select(t.Context(), "ST10", f, folder, index))
@@ -341,5 +342,101 @@ func TestSessionSourceChangedWhilePaused(t *testing.T) {
 	f.read = func(context.Context) (Reading, error) { return r, nil }
 	if s.Play(t.Context()) == nil || s.Snapshot().Device != "" || len(f.calls) != 3 {
 		t.Fatal("resumed foreign source", f.calls)
+	}
+}
+
+func TestSessionBrowserCommands(t *testing.T) {
+	s, f := sessionFixture(t, 0)
+	apply := func(action string) {
+		t.Helper()
+		v := s.Snapshot()
+		r := playbackSample(s, 1)
+		if v.State == Paused {
+			r.State = "PAUSED_PLAYBACK"
+		}
+		if v.State == Stopped {
+			r.State = "STOPPED"
+		}
+		f.read = func(context.Context) (Reading, error) { return r, nil }
+		cmd := Command{Device: v.Device, Generation: v.Generation, Action: action}
+		sessionOK(t, s.Apply(t.Context(), cmd))
+		if s.Apply(t.Context(), cmd) == nil {
+			t.Fatalf("replayed %s", action)
+		}
+	}
+	for _, action := range []string{"pause", "play", "next", "previous", "shuffle", "repeat", "repeat"} {
+		apply(action)
+	}
+	if v := s.Snapshot(); v.Index != 0 || !v.Shuffle || v.Repeat != RepeatOne {
+		t.Fatal(v)
+	}
+	apply("repeat")
+	apply("stop")
+	if v := s.Snapshot(); v.State != Stopped || v.Repeat != RepeatOff {
+		t.Fatal(v)
+	}
+	apply("play")
+}
+
+func TestSessionConcurrentHandoff(t *testing.T) {
+	s, f := sessionFixture(t, 1)
+	r := playbackSample(s, 1)
+	f.read = func(context.Context) (Reading, error) { return r, nil }
+	other := &testRenderer{}
+	cmd := Command{Action: "select", Generation: s.Snapshot().Generation,
+		Device: "WLA", Target: other, Folder: sessionFolder(), Index: 3}
+	results := make(chan error, 2)
+	for range 2 {
+		go func() { results <- s.Apply(t.Context(), cmd) }()
+	}
+	first, second := <-results, <-results
+	if (first == nil) == (second == nil) || !slices.Equal(f.calls, []string{"http://music/b", "play", "stop"}) ||
+		!slices.Equal(other.calls, []string{"http://music/d", "play"}) {
+		t.Fatal(first, second, f.calls, other.calls)
+	}
+	if s.Apply(t.Context(), Command{Action: "stop", Device: "ST10", Generation: s.Snapshot().Generation}) == nil {
+		t.Fatal("wrong renderer accepted")
+	}
+}
+
+func TestSessionPausedForeignPoll(t *testing.T) {
+	for _, source := range []string{"AUX", "BLUETOOTH", "TUNEIN", "OTHER"} {
+		s, f := sessionFixture(t, 0)
+		sessionOK(t, s.Pause(t.Context()))
+		old := s.Snapshot()
+		sampleAt(s, f, 1, Reading{Source: source})
+		if s.Snapshot().Device != "" || len(f.calls) != 3 ||
+			s.Apply(t.Context(), Command{Action: "play", Device: old.Device, Generation: old.Generation}) == nil {
+			t.Fatal("foreign source disturbed", source, f.calls)
+		}
+	}
+}
+
+type countedShuffleSource struct {
+	rand.Source
+	draws int
+}
+
+func (r *countedShuffleSource) Uint64() uint64 {
+	r.draws++
+	return r.Source.Uint64()
+}
+
+func TestSessionShuffleDrawsOnNaturalWrap(t *testing.T) {
+	source := &countedShuffleSource{Source: rand.NewPCG(1, 2)}
+	s := NewSessionWithSource(source)
+	s.manual = true
+	f := &testRenderer{}
+	sessionOK(t, s.Select(t.Context(), "A", f, sessionFolder(), 2))
+	sessionOK(t, s.Modes(RepeatAll, true))
+	sessionOK(t, s.Play(t.Context()))
+	for range 3 {
+		sessionOK(t, s.Next(t.Context()))
+	}
+	before := source.draws
+	nearEnd(s, f)
+	sampleAt(s, f, 11, playbackSample(s, 11))
+	if before == 0 || source.draws <= before || s.cursor != 0 {
+		t.Fatal("shuffle did not draw a new cycle")
 	}
 }
