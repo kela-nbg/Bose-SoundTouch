@@ -1,0 +1,411 @@
+package dlna
+
+import (
+	"context"
+	"errors"
+	"math/rand/v2"
+	"strings"
+	"sync"
+	"time"
+)
+
+type RepeatMode int
+
+const (
+	RepeatOff RepeatMode = iota
+	RepeatAll
+	RepeatOne
+)
+
+type PlaybackState string
+
+const (
+	Stopped PlaybackState = "stopped"
+	Playing PlaybackState = "playing"
+	Paused  PlaybackState = "paused"
+	Failed  PlaybackState = "error"
+)
+
+type Reading struct {
+	Source, URI, State, Status string
+	Position, Duration         int // seconds, negative for unknown
+}
+
+type Renderer interface {
+	SetAVTransportURIContext(context.Context, string) error
+	AVTransportPlayContext(context.Context) error
+	AVTransportPause(context.Context) error
+	AVTransportStop(context.Context) error
+	ReadPlayback(context.Context) (Reading, error)
+}
+
+type Playback struct {
+	Device     string
+	Tracks     []Item
+	Index      int
+	State      PlaybackState
+	Repeat     RepeatMode
+	Shuffle    bool
+	Generation uint64
+	LastError  string
+}
+
+// Session serializes writes. A read may overlap a command, but only its
+// originating generation may consume the result.
+type Session struct {
+	mu       sync.Mutex
+	view     Playback
+	target   Renderer
+	owned    bool // SetURI may start playback even if the request times out
+	order    []int
+	cursor   int
+	timer    *time.Timer
+	cancel   context.CancelFunc
+	evidence progress
+	manual   bool // deterministic polling in package tests
+}
+
+const (
+	interval = time.Second
+	budget   = 5 * time.Second
+)
+
+func NewSession() *Session {
+	return &Session{view: Playback{Index: -1, State: Stopped}}
+}
+
+func (s *Session) Snapshot() Playback {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v := s.view
+	v.Tracks = append([]Item(nil), v.Tracks...)
+	return v
+}
+
+func (s *Session) invalidate() {
+	s.view.Generation++
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
+	if s.cancel != nil {
+		s.cancel()
+		s.cancel = nil
+	}
+	s.evidence = progress{}
+}
+
+func (s *Session) fail(err error) error {
+	s.invalidate()
+	s.view.State = Failed
+	s.view.LastError = err.Error()
+	return err
+}
+
+// Select prepares a folder without starting it. Index refers to playable items.
+func (s *Session) Select(ctx context.Context, device string, target Renderer, folder BrowseResult, index int) error {
+	var tracks []Item
+	for _, entry := range folder.Entries {
+		if entry.Track != nil && entry.Track.IsAudioItem() {
+			tracks = append(tracks, *entry.Track)
+		}
+	}
+	if strings.TrimSpace(device) == "" || target == nil || index < 0 || index >= len(tracks) {
+		return errors.New("invalid DLNA selection")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.stop(ctx); err != nil {
+		return err
+	}
+	s.target = target
+	s.view = Playback{Device: device, Tracks: tracks, Index: index, State: Stopped, Generation: s.view.Generation}
+	s.reorder()
+	return nil
+}
+
+func (s *Session) reorder() {
+	s.order = make([]int, len(s.view.Tracks))
+	for i := range s.order {
+		s.order[i] = i
+	}
+	s.cursor = s.view.Index
+	if s.view.Shuffle {
+		r := rand.New(rand.NewPCG(42, 17))
+		r.Shuffle(len(s.order), func(i, j int) {
+			s.order[i], s.order[j] = s.order[j], s.order[i]
+		})
+		for i, index := range s.order {
+			if index == s.view.Index {
+				s.order[0], s.order[i] = index, s.order[0]
+				s.cursor = 0
+				break
+			}
+		}
+	}
+}
+
+func (s *Session) Modes(repeat RepeatMode, shuffle bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if repeat < RepeatOff || repeat > RepeatOne || s.target == nil {
+		return errors.New("invalid DLNA modes or no selection")
+	}
+	s.view.Repeat = repeat
+	if s.view.Shuffle != shuffle {
+		s.view.Shuffle = shuffle
+		s.reorder()
+	}
+	return nil
+}
+
+func (s *Session) Play(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.view.State == Playing {
+		return nil
+	}
+	if s.target == nil || s.view.State == Failed {
+		return errors.New("select a DLNA folder or stop failed playback first")
+	}
+	return s.start(ctx, s.view.State == Paused)
+}
+
+func (s *Session) start(ctx context.Context, resume bool) error {
+	s.invalidate()
+	ctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	if resume {
+		r, err := s.target.ReadPlayback(ctx)
+		if err != nil {
+			return s.fail(err)
+		}
+		if err := s.checkOwner(r); err != nil {
+			return err
+		}
+		if r.State != "PAUSED_PLAYBACK" {
+			return s.fail(errors.New("DLNA pause no longer confirmed"))
+		}
+	} else {
+		s.owned = true
+		if err := s.target.SetAVTransportURIContext(ctx, s.view.Tracks[s.view.Index].StreamURL); err != nil {
+			return s.fail(err)
+		}
+	}
+	if err := s.target.AVTransportPlayContext(ctx); err != nil {
+		return s.fail(err)
+	}
+	s.view.State = Playing
+	s.schedule()
+	return nil
+}
+
+func (s *Session) Pause(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.view.State != Playing {
+		return nil
+	}
+	s.invalidate()
+	ctx, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	if err := s.target.AVTransportPause(ctx); err != nil {
+		return s.fail(err)
+	}
+	s.view.State = Paused
+	return nil
+}
+
+func (s *Session) Stop(ctx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stop(ctx)
+}
+
+func (s *Session) stop(ctx context.Context) error {
+	s.invalidate()
+	if s.owned {
+		ctx, cancel := context.WithTimeout(ctx, budget)
+		defer cancel()
+		if err := s.target.AVTransportStop(ctx); err != nil {
+			return s.fail(err)
+		}
+	}
+	s.view.State = Stopped
+	s.owned = false
+	s.view.LastError = ""
+	return nil
+}
+
+// SourceChanged releases a confirmed external takeover without stopping it.
+func (s *Session) SourceChanged(generation uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if generation == s.view.Generation {
+		s.release()
+	}
+}
+
+func (s *Session) release() {
+	s.invalidate()
+	s.target = nil
+	s.owned = false
+	s.order = nil
+	s.view = Playback{Index: -1, State: Stopped, Generation: s.view.Generation}
+}
+
+func (s *Session) Next(ctx context.Context) error {
+	return s.move(ctx, 1)
+}
+
+func (s *Session) Previous(ctx context.Context) error {
+	return s.move(ctx, -1)
+}
+
+func (s *Session) move(ctx context.Context, delta int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.target == nil || s.view.State == Failed {
+		return errors.New("DLNA session unavailable")
+	}
+	return s.step(ctx, delta, false)
+}
+
+func (s *Session) step(ctx context.Context, delta int, natural bool) error {
+	next := s.cursor + delta
+	if natural && s.view.Repeat == RepeatOne {
+		next = s.cursor
+	} else if next < 0 || next >= len(s.order) {
+		if s.view.Repeat == RepeatAll {
+			next = (next + len(s.order)) % len(s.order)
+		} else if delta < 0 {
+			s.invalidate()
+			if s.view.State == Playing {
+				s.schedule()
+			}
+			return nil
+		} else if natural {
+			s.invalidate()
+			s.owned = false
+			s.view.State = Stopped
+			return nil
+		} else {
+			return s.stop(ctx)
+		}
+	}
+	active := s.view.State == Playing
+	if !active {
+		if err := s.stop(ctx); err != nil {
+			return err
+		}
+	}
+	s.cursor = next
+	s.view.Index = s.order[next]
+	if active {
+		return s.start(ctx, false)
+	}
+	return nil
+}
+
+func (s *Session) schedule() {
+	if !s.manual {
+		generation := s.view.Generation
+		s.timer = time.AfterFunc(interval, func() { s.poll(generation, time.Now) })
+	}
+}
+
+func (s *Session) checkOwner(r Reading) error {
+	if r.Source == "" {
+		return s.fail(errors.New("missing Bose source"))
+	}
+	if r.Source != "UPNP" || (r.URI != "" && r.URI != s.view.Tracks[s.view.Index].StreamURL) {
+		s.release()
+		return errors.New("DLNA source changed")
+	}
+	if r.Status != "OK" || r.URI == "" {
+		return s.fail(errors.New("unconfirmed DLNA transport"))
+	}
+	return nil
+}
+
+func (s *Session) poll(generation uint64, now func() time.Time) {
+	s.mu.Lock()
+	if generation != s.view.Generation || s.view.State != Playing || s.cancel != nil {
+		s.mu.Unlock()
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	s.cancel = cancel
+	target := s.target
+	s.mu.Unlock()
+
+	r, err := target.ReadPlayback(ctx)
+	if err == nil {
+		err = ctx.Err()
+	}
+	cancel()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if generation != s.view.Generation {
+		return
+	}
+	s.cancel = nil
+	if err != nil {
+		s.fail(err)
+		return
+	}
+	if s.checkOwner(r) != nil {
+		return
+	}
+	switch {
+	case r.State == "PAUSED_PLAYBACK":
+		s.invalidate()
+		s.view.State = Paused
+	case r.State == "PLAYING" || r.State == "STOPPED":
+		if duration := s.view.Tracks[s.view.Index].DurationSec; duration > 0 && duration != r.Duration {
+			r.Duration = 0
+		}
+		if s.evidence.ended(r, now()) {
+			_ = s.step(context.Background(), 1, true)
+		} else if r.State == "STOPPED" && s.evidence.confirm.IsZero() {
+			s.invalidate()
+			s.view.State = Stopped
+		} else {
+			s.schedule()
+		}
+	default:
+		s.fail(errors.New("ambiguous DLNA transport state"))
+	}
+}
+
+type progress struct {
+	last, confirm time.Time
+	pos, duration int
+	advanced      bool
+}
+
+func (p *progress) ended(r Reading, now time.Time) bool {
+	if r.Duration <= 0 || r.Position < 0 || r.Position > r.Duration {
+		*p = progress{}
+		return false
+	}
+	gap := now.Sub(p.last)
+	consistent := p.duration == r.Duration && gap >= interval && gap <= 4*interval
+	if r.State == "PLAYING" {
+		delta := r.Position - p.pos
+		advanced := consistent && p.confirm.IsZero() && delta > 0 && delta <= int(gap/time.Second)+1
+		*p = progress{last: now, pos: r.Position, duration: r.Duration, advanced: advanced}
+		return false
+	}
+	left := p.duration - p.pos
+	if !consistent || !p.advanced || left > 2 || r.Position != r.Duration ||
+		gap < time.Duration(left)*time.Second {
+		*p = progress{}
+		return false
+	}
+	if p.confirm.IsZero() {
+		p.confirm = now
+		return false
+	}
+	return now.Sub(p.confirm) >= interval
+}
