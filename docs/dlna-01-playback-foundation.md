@@ -14,17 +14,28 @@ Auf Basis von at-ui-base-v0141 zuerst ContentDirectory und AVTransport isoliert 
 
 ## Gerätebefunde und Grenzen der Ende-Erkennung
 
-Der Vorgänger KEW2-20261216-c99b7a86 wurde ohne fachliche Abnahme beendet. Der referenzierte Bericht `aftertouch-upnp-renderer-feasibility-c99b7a86.md` und die Messprotokolle der nativen Folder-Tests fehlen in diesem Arbeitsbaum. Der vorhandene Client dokumentiert eine Umschaltung auf UPNP, möglichen Sofortstart bei SetURI und Ablehnung von HTTPS. Diese Hinweise belegen keine modellspezifische Messung. Native Ordnerwiedergabe und direkte Einzel-URI-Wiedergabe getrennt beurteilen.
+### Messungen an ST10 und WLA
 
-Für ST10 und WLA fehlen hier vergleichbare Nachweise zu Startverzögerung, Seek, URI-Erhalt und Zurücksetzen der Position nach Ende oder Stop. Keinen ST10-Befund auf WLA übertragen. Beim WLA zusätzlich den nachgeschalteten Verstärker berücksichtigen. Ein Transportstatus bestätigt keine hörbare Ausgabe. Zuerst den Bericht abgleichen. Nur verbleibende notwendige Fragen später an inaktiven Geräten mit kurzer leiser Testdatei prüfen, Ausgangsquelle und Lautstärke sichern und anschließend wiederherstellen. Keine Live-Prüfung in diesem Lauf.
+Der Vorgänger KEW2-20261216-c99b7a86 blieb ohne fachliche Abnahme. Laut Review dokumentiert der Bericht `aftertouch-upnp-renderer-feasibility-c99b7a86.md` für **beide Geräte** die Wiedergabe einer direkt gesetzten Titel-URI, fortschreitende Positionswerte, erfolgreiches Seek, das natürliche Auslaufen des Titels nach dem Sprung und den Start eines zweiten, gezielt gesetzten Titels. Damit ist der Wechsel per Controller für die getesteten Ressourcen belegt. Das Auslaufen nach Seek erfasst nur die Restlaufzeit. Daraus folgen weder ein vollständiger Durchlauf ohne Eingriff noch native Ordnerwiedergabe, automatische Fortschaltung oder allgemeine Seek-Unterstützung.
 
-**STOPPED allein reicht nicht aus.** Für DLNA-02 gelten folgende vorgeschlagene Kriterien.
+Die ergänzende Live-Prüfung laut Review ergab folgende Befunde. In diesem Dokumentationslauf gab es keine weiteren Gerätezugriffe.
 
-1. Erst nach bestätigtem PLAYING mit OK, passender TrackURI, aktiver UPNP-Quelle und wachsender RelTime den Verlauf bewerten. Nach SetURI, Play oder Seek verzögert erneut lesen. Alte, verspätete oder über eine Befehlsgrenze hinweg erfasste Antworten verwerfen.
-2. Ein natürliches Ende ist plausibel, wenn die letzte gültige Position bei bekannter positiver Dauer höchstens ein Messintervall plus Rundung vor dem Ende lag, die verstrichene Zeit dazu passt und eine verzögerte Kontrollmessung STOPPED bestätigt. URI und Quelle müssen weiter zuordenbar sein. Eine zurückgesetzte Position allein ist kein Endbeleg.
-3. Eigener Stop, Pause oder Seek unterbricht diese Schlussfolgerung. PAUSED_PLAYBACK ist Pause, TRANSITIONING bleibt offen. Fehlerstatus, SOAP-Fault, Timeout, fehlende Dauer, verlorene URI oder widersprüchliche Messungen ergeben keinen Endbeleg. Bei fremder URI oder Quellenwechsel die Zuordnung aufheben. Die Quelle muss separat bestätigt werden, AVTransport allein liefert sie nicht.
-4. Ein externer Stop unmittelbar vor Ende kann identische Messwerte erzeugen. Auch wiederholte Reads beweisen dann keine Ursache. Bei Unsicherheit keine Fortschaltung auslösen.
+- Auf ST10 und WLA ließen sich die Titel kurz pausieren und anschließend fortsetzen.
+- Nach explizitem Stop meldete AVTransport `PAUSED_PLAYBACK` mit einer `invalidHost`-URI. Bose meldete gleichzeitig `INVALID_SOURCE`. Der Transportstatus allein identifiziert also auch keine fortsetzbare Pause.
+- Nach dem Wechsel auf AUX meldete Bose bereits `AUX`, während AVTransport noch Werte der vorherigen Wiedergabe lieferte.
+- Für den ST10 liegt zusätzlich eine zeitversetzte Stichprobe nach natürlichem Titelende vor. Sie belegt keinen festen Zeitpunkt für den Zustandswechsel. Eine entsprechende verzögerte Kontrollmessung am WLA ist durch diese Nachprüfung nicht belegt. Beim WLA hängt die hörbare Ausgabe zusätzlich vom nachgeschalteten Verstärker ab.
+
+Die Wiederherstellung wurde für beide Geräte bestätigt. Beide waren wieder in `STANDBY`, der ST10 mit Lautstärke 15 und der WLA mit Lautstärke 10.
+
+### Auswertung für DLNA-02
+
+**STOPPED allein reicht nicht aus.** Auch die Kombination aus `PAUSED_PLAYBACK`, `invalidHost` und `INVALID_SOURCE` unterscheidet einen expliziten Stop nicht zuverlässig vom natürlichen Ende.
+
+1. Pro Renderer die eigenen Befehle mit Zeitpunkt und Ziel-URI festhalten, auch bei unklarem Ausgang nach Timeout. Die Bose-Quelle unabhängig abfragen und mit der erwarteten URI und der gemeldeten TrackURI abgleichen. Nach SetURI, Play, Pause, Stop oder Seek verzögert nachlesen. Antworten verwerfen, die über eine Befehlsgrenze hinweg erfasst wurden.
+2. Erst nach `PLAYING` mit Status `OK`, passender URI, Bose-Quelle `UPNP` und wachsender RelTime den Verlauf bewerten. Nach Seek diesen Nachweis neu aufbauen. Ein Sprung nahe ans Ende zählt selbst nicht als Wiedergabefortschritt.
+3. Ein natürliches Ende ist plausibel, wenn die letzte gültige Position höchstens ein Messintervall plus Rundung vor der bekannten positiven Dauer lag, die verstrichene Zeit passt und eine verzögerte Kontrollmessung das Ende der Wiedergabe bestätigt. Die Messreihe muss dem Titel zuordenbar bleiben. Ein Positionsreset oder der Verlust der URI liefert für sich keinen Endbeleg.
+4. Ein eigener Stop oder eine Pause schließt die Ende-Annahme für diesen Verlauf aus. Bei Quellenwechsel wie `AUX` oder fremder Titel-URI die Zuordnung sofort aufheben. Bei `TRANSITIONING`, Fehlerstatus, SOAP-Fault, Timeout, fehlender Dauer oder widersprüchlichen Daten bleibt die Ursache offen. Auch wiederholte Abfragen können einen externen Stop unmittelbar vor Titelende nicht sicher ausschließen. Bei Unsicherheit keine Fortschaltung auslösen.
 
 ## Prüfstand vor Merge
 
-`git diff --check` war lokal unauffällig. Go und gofmt waren im Runner nicht auf PATH. Das Modul und Dockerfile nennen 1.27.4. Eine tatsächlich ausgeführte Go-Version und Laufzeit liegen nicht vor. In der vorhandenen BuildKit-Testumgebung mit Cache am exakten Commit `go version` und `time go test -count=1 ./pkg/dlna/... ./pkg/client/...` samt Ergebnis und Dauer protokollieren. Review, unabhängige Verifikation, Abgleich der Gerätebefunde, Merge und fachliche Abnahme sind offen.
+**Die Regression mit Release-Go 1.27.4 bleibt ein zwingender Merge-Blocker.** Für diesen Stand liegt kein Lauf mit bestätigter Version, Ergebnis und Dauer vor. Am exakten Runner-Commit in der vorhandenen BuildKit-Testumgebung mit Cache `go version` und `time go test -count=1 ./pkg/dlna/... ./pkg/client/...` ausführen und die tatsächliche Version, das Ergebnis und die Laufzeit protokollieren. Review und unabhängige Verifikation müssen denselben Commit freigeben. Merge und Jans fachliche Abnahme stehen aus.
