@@ -2,8 +2,12 @@ package dlna_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gesellix/bose-soundtouch/pkg/discovery"
@@ -231,12 +235,12 @@ func TestIsAudioItem(t *testing.T) {
 		item dlna.Item
 		want bool
 	}{
-		// MimeType prefix "audio/" is sufficient.
-		{dlna.Item{MimeType: "audio/x-wav"}, true},
-		{dlna.Item{MimeType: "audio/mpeg"}, true},
-		// Class "audioitem" (any case).
-		{dlna.Item{Class: "object.item.audioItem.musicTrack"}, true},
-		{dlna.Item{Class: "object.item.musicTrack"}, true},
+		// A concrete MIME type and an absolute HTTP resource are required.
+		{dlna.Item{MimeType: "audio/x-wav", StreamURL: "http://media/a"}, true},
+		{dlna.Item{MimeType: "audio/mpeg"}, false},
+		// Class alone cannot establish playability.
+		{dlna.Item{Class: "object.item.audioItem.musicTrack"}, false},
+		{dlna.Item{Class: "object.item.musicTrack"}, false},
 		// Video and image MIME types: not audio.
 		{dlna.Item{MimeType: "video/mp4"}, false},
 		{dlna.Item{MimeType: "image/jpeg"}, false},
@@ -316,5 +320,113 @@ func TestMetadata_ContainerAlbumArt(t *testing.T) {
 
 	if art := item.Items[0].AlbumArtURL; art == "" {
 		t.Error("item metadata carries no AlbumArtURL")
+	}
+}
+
+func browseReply(objects string, returned, total int) string {
+	return fmt.Sprintf(`<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body>
+<u:BrowseResponse xmlns:u="urn:schemas-upnp-org:service:ContentDirectory:1">
+<Result><![CDATA[<DIDL-Lite>%s</DIDL-Lite>]]></Result>
+<NumberReturned>%d</NumberReturned><TotalMatches>%d</TotalMatches><UpdateID>7</UpdateID>
+</u:BrowseResponse></s:Body></s:Envelope>`, objects, returned, total)
+}
+
+func TestBrowseFolderMixedPages(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		body := string(raw)
+		if !strings.Contains(body, "<ObjectID>a&amp;b</ObjectID>") || !strings.Contains(body, "<RequestedCount>100</RequestedCount>") {
+			t.Errorf("unexpected browse %s", body)
+		}
+		switch {
+		case strings.Contains(body, "<StartingIndex>0</StartingIndex>"):
+			_, _ = io.WriteString(w, browseReply(`<item id="z" parentID="a&amp;b"><title>Track</title>
+<artist role="AlbumArtist">Group</artist><artist>Solo</artist><album>Record</album><albumArtURI>http://m/art</albumArtURI>
+<res protocolInfo="http-get:*:image/jpeg:*">http://m/art</res>
+<res protocolInfo="http-get:*:audio/mpeg:*" duration="0:02:03.5">http://m/song</res></item>
+<item id="bad" parentID="a&amp;b"><title>Unavailable</title><artist>Solo</artist><album>Record</album>
+<class>object.item.audioItem</class><res protocolInfo="http-get:*:audio/mpeg:*" duration="0:02:00">/relative</res></item>`, 2, 4))
+		case strings.Contains(body, "<StartingIndex>2</StartingIndex>"):
+			_, _ = io.WriteString(w, browseReply(`<container id="d" parentID="a&amp;b"/><item id="a"><res protocolInfo="http-get:*:audio/flac:*">http://m/a</res></item>`, 2, 4))
+		default:
+			t.Errorf("unexpected offset %s", body)
+		}
+	}))
+	defer server.Close()
+	got, err := dlna.BrowseFolder(context.Background(), discovery.MediaServer{CDSControlURL: server.URL}, "a&b")
+	if err != nil || got.Returned != 4 || got.TotalMatches != 4 || len(got.Entries) != 4 || len(got.Items) != 3 || len(got.Containers) != 1 {
+		t.Fatalf("folder %+v %v", got, err)
+	}
+	first, middle := got.Entries[0].Track, got.Entries[1].Track
+	folder, last := got.Entries[2].Folder, got.Entries[3].Track
+	if first == nil || folder == nil || last == nil || first.ID != "z" || folder.ID != "d" || folder.ParentID != "a&b" || last.ID != "a" {
+		t.Fatalf("wrong order %+v", got)
+	}
+	if middle == nil || middle.ID != "bad" || middle.ParentID != "a&b" || middle.Title != "Unavailable" ||
+		middle.Artist != "Solo" || middle.Album != "Record" || middle.StreamURL != "" || middle.MimeType != "" ||
+		middle.DurationSec != 0 || middle.IsAudioItem() {
+		t.Fatalf("unplayable item %+v", middle)
+	}
+	if got.Items[0] != *first || got.Items[1] != *middle || got.Items[2] != *last || !first.IsAudioItem() || !last.IsAudioItem() {
+		t.Fatalf("item order or playability %+v", got.Items)
+	}
+	if first.Artist != "Solo" || first.AlbumArtist != "Group" || first.Album != "Record" || first.AlbumArtURL != "http://m/art" ||
+		first.DurationSec != 123 || first.StreamURL != "http://m/song" || first.MimeType != "audio/mpeg" ||
+		last.Title != "" || last.Artist != "" || last.AlbumArtist != "" || last.DurationSec != 0 {
+		t.Fatalf("metadata %+v", got.Items)
+	}
+}
+
+func TestBrowseInvalidResources(t *testing.T) {
+	var objects strings.Builder
+	for i, res := range []struct{ protocol, uri string }{
+		{"http-get:*:image/png:*", "http://m/a.mp3"},
+		{"rtsp:*:audio/mpeg:*", "http://m/a"},
+		{"http-get:*:audio/*:*", "http://m/a"},
+		{"http-get:*:audio/mpeg", "http://m/a"},
+		{"http-get:*:audio/mpeg:*", "https://m/a"},
+		{"http-get:*:audio/mpeg:*", "http://user@m/a"},
+		{"http-get:*:audio/mpeg:*", "http://m:99999/a"},
+		{"http-get:*:audio/mpeg:*", "http:///a"},
+	} {
+		fmt.Fprintf(&objects, `<item id="%d"><class>object.item.audioItem</class><res protocolInfo="%s">%s</res></item>`, i, res.protocol, res.uri)
+	}
+	objects.WriteString(`<item id="8"><title>No resource</title></item>`)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, browseReply(objects.String(), 9, 9))
+	}))
+	defer server.Close()
+	srv := discovery.MediaServer{CDSControlURL: server.URL}
+	got, err := dlna.BrowseFolder(context.Background(), srv, "0")
+	if err != nil || len(got.Entries) != 9 || len(got.Items) != 9 || got.Returned != 9 {
+		t.Fatalf("invalid resources %+v %v", got, err)
+	}
+	for i, item := range got.Items {
+		if item.ID != fmt.Sprint(i) || got.Entries[i].Track == nil || *got.Entries[i].Track != item ||
+			item.StreamURL != "" || item.MimeType != "" || item.IsAudioItem() {
+			t.Errorf("item %d: %+v", i, item)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := dlna.Browse(ctx, srv, "0", 0, 10); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel: %v", err)
+	}
+}
+
+func TestBrowseFolderRejectsBadReplies(t *testing.T) {
+	for _, body := range []string{
+		"<broken", "<Envelope/>", strings.ReplaceAll(browseReply("", 0, 0), "BrowseResponse", "OtherResponse"),
+		browseReply("<item>", 1, 1), browseReply("", 1, 1), browseReply("", 0, 2),
+		browseReply(`<container id="same"/>`, 1, 2),
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, body)
+		}))
+		_, err := dlna.BrowseFolder(context.Background(), discovery.MediaServer{CDSControlURL: server.URL}, "0")
+		server.Close()
+		if err == nil {
+			t.Errorf("accepted %s", body)
+		}
 	}
 }

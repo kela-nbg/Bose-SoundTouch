@@ -6,19 +6,32 @@
 package dlna
 
 import (
+	"bytes"
 	"context"
 	"encoding/xml"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gesellix/bose-soundtouch/pkg/discovery"
 )
 
+// Entry preserves the original DIDL order. Exactly one field is set.
+type Entry struct {
+	Folder *Container
+	Track  *Item
+}
+
 // BrowseResult holds one page of a ContentDirectory Browse response.
 type BrowseResult struct {
+	Entries      []Entry
+	UpdateID     string
 	Containers   []Container
 	Items        []Item
 	TotalMatches int
@@ -39,13 +52,13 @@ type Container struct {
 	AlbumArtURL string
 }
 
-// Item is a single playable object (track, photo, video). Use IsAudioItem to
-// check whether a SoundTouch renderer can play it.
+// Item describes a DIDL item and its first eligible HTTP audio resource, if any.
 type Item struct {
 	ID          string
 	ParentID    string
 	Title       string
 	Artist      string
+	AlbumArtist string
 	Album       string
 	Class       string
 	MimeType    string
@@ -54,22 +67,79 @@ type Item struct {
 	DurationSec int
 }
 
-// IsAudioItem reports whether the item is an audio track. Photos, videos, and
-// unrecognised items return false.
+// IsAudioItem requires a usable resource even for musicTrack objects.
 func (it Item) IsAudioItem() bool {
-	if strings.HasPrefix(strings.ToLower(it.MimeType), "audio/") {
-		return true
+	class := strings.ToLower(strings.TrimSpace(it.Class))
+	if class != "" && class != "object.item" && class != "object.item.musictrack" &&
+		class != "object.item.audioitem" && !strings.HasPrefix(class, "object.item.audioitem.") {
+		return false
 	}
 
-	c := strings.ToLower(it.Class)
+	media, _, err := mime.ParseMediaType(it.MimeType)
+	if err != nil || !strings.HasPrefix(media, "audio/") || strings.Contains(media, "*") {
+		return false
+	}
 
-	return strings.Contains(c, "audioitem") || strings.Contains(c, "musictrack")
+	u, err := url.Parse(it.StreamURL)
+	if err != nil || u.Scheme != "http" || u.Hostname() == "" || u.User != nil ||
+		strings.ContainsAny(it.StreamURL, " #\\\t\r\n") || strings.HasSuffix(u.Host, ":") {
+		return false
+	}
+	if u.Port() != "" {
+		port, err := strconv.ParseUint(u.Port(), 10, 16)
+		return err == nil && port > 0
+	}
+	return true
+}
+
+// BrowseFolder reads one folder, failing atomically on inconsistent pages.
+// Returned counts all objects, including items without playable audio.
+func BrowseFolder(ctx context.Context, srv discovery.MediaServer, id string) (BrowseResult, error) {
+	var out BrowseResult
+	seen := make(map[string]bool)
+	for page := 0; page < 100; page++ {
+		part, err := Browse(ctx, srv, id, out.Returned, 100)
+		if err != nil {
+			return BrowseResult{}, err
+		}
+		if page == 0 {
+			out.TotalMatches, out.UpdateID = part.TotalMatches, part.UpdateID
+		} else if part.TotalMatches != out.TotalMatches || part.UpdateID != out.UpdateID {
+			return BrowseResult{}, fmt.Errorf("dlna: folder changed during browse")
+		}
+		for _, entry := range part.Entries {
+			var key string
+			if entry.Folder != nil {
+				key = entry.Folder.ID
+			} else {
+				key = entry.Track.ID
+			}
+			if seen[key] {
+				return BrowseResult{}, fmt.Errorf("dlna: repeated object %q", key)
+			}
+			seen[key] = true
+		}
+		out.Entries = append(out.Entries, part.Entries...)
+		out.Items = append(out.Items, part.Items...)
+		out.Containers = append(out.Containers, part.Containers...)
+		out.Returned += part.Returned
+		if out.Returned == out.TotalMatches {
+			return out, nil
+		}
+		if part.Returned == 0 {
+			return BrowseResult{}, fmt.Errorf("dlna: browse made no progress")
+		}
+	}
+	return BrowseResult{}, fmt.Errorf("dlna: folder exceeds page limit")
 }
 
 // Browse calls ContentDirectory:Browse on srv and returns one page of results.
 // objectID "0" is the server root. start is the page offset, count the page
 // size (0 defaults to 50 on the caller side so the request is always bounded).
 func Browse(ctx context.Context, srv discovery.MediaServer, objectID string, start, count int) (BrowseResult, error) {
+	if start < 0 || count > 1000 {
+		return BrowseResult{}, fmt.Errorf("dlna: invalid page bounds")
+	}
 	if count <= 0 {
 		count = 50
 	}
@@ -129,7 +199,7 @@ func browse(ctx context.Context, srv discovery.MediaServer, objectID, flag strin
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, (4<<20)+1))
 	if err != nil {
 		return BrowseResult{}, fmt.Errorf("dlna: read Browse response: %w", err)
 	}
@@ -138,51 +208,71 @@ func browse(ctx context.Context, srv discovery.MediaServer, objectID, flag strin
 		return BrowseResult{}, fmt.Errorf("dlna: Browse status %d: %s", resp.StatusCode, truncate(string(raw), 240))
 	}
 
-	return parseBrowseResponse(raw)
+	if len(raw) > 4<<20 {
+		return BrowseResult{}, fmt.Errorf("dlna: oversized response")
+	}
+	result, err := parseBrowseResponse(raw)
+	if err != nil {
+		return BrowseResult{}, err
+	}
+	if result.Returned > count || (result.Returned > 0 && start > result.TotalMatches-result.Returned) {
+		return BrowseResult{}, fmt.Errorf("dlna: inconsistent page bounds")
+	}
+	return result, nil
 }
 
 // soapBrowseEnvelope is the relevant subset of the Browse SOAP response.
 type soapBrowseEnvelope struct {
-	XMLName xml.Name `xml:"Envelope"`
-	Body    struct {
-		BrowseResponse struct {
-			Result         string `xml:"Result"`
-			NumberReturned int    `xml:"NumberReturned"`
-			TotalMatches   int    `xml:"TotalMatches"`
-		} `xml:"BrowseResponse"`
-	} `xml:"Body"`
+	XMLName xml.Name `xml:"http://schemas.xmlsoap.org/soap/envelope/ Envelope"`
+	Bodies  []struct {
+		Responses []struct {
+			XMLName        xml.Name
+			Result         *string `xml:"Result"`
+			NumberReturned *int    `xml:"NumberReturned"`
+			TotalMatches   *int    `xml:"TotalMatches"`
+			UpdateID       string  `xml:"UpdateID"`
+		} `xml:",any"`
+	} `xml:"http://schemas.xmlsoap.org/soap/envelope/ Body"`
 }
 
-// didlLite mirrors the embedded DIDL-Lite XML returned in the <Result> element.
 type didlLite struct {
-	XMLName    xml.Name        `xml:"DIDL-Lite"`
-	Containers []didlContainer `xml:"container"`
-	Items      []didlItem      `xml:"item"`
+	XMLName xml.Name     `xml:"DIDL-Lite"`
+	Objects []didlObject `xml:",any"`
 }
 
-type didlContainer struct {
-	ID         string `xml:"id,attr"`
-	ParentID   string `xml:"parentID,attr"`
-	ChildCount int    `xml:"childCount,attr"`
-	Title      string `xml:"title"`
-	AlbumArt   string `xml:"albumArtURI"`
-}
-
-type didlItem struct {
-	ID       string  `xml:"id,attr"`
-	ParentID string  `xml:"parentID,attr"`
-	Title    string  `xml:"title"`
-	Class    string  `xml:"class"`
-	Artist   string  `xml:"artist"`
-	Album    string  `xml:"album"`
-	AlbumArt string  `xml:"albumArtURI"`
-	Res      []didlR `xml:"res"`
+type didlObject struct {
+	XMLName     xml.Name
+	ID          string `xml:"id,attr"`
+	ParentID    string `xml:"parentID,attr"`
+	ChildCount  int    `xml:"childCount,attr"`
+	Title       string `xml:"title"`
+	Class       string `xml:"class"`
+	Album       string `xml:"album"`
+	AlbumArtist string `xml:"albumArtist"`
+	AlbumArt    string `xml:"albumArtURI"`
+	Res         []didlR `xml:"res"`
+	Artists     []struct {
+		Role string `xml:"role,attr"`
+		Name string `xml:",chardata"`
+	} `xml:"artist"`
 }
 
 type didlR struct {
+	XMLName      xml.Name
 	ProtocolInfo string `xml:"protocolInfo,attr"`
 	Duration     string `xml:"duration,attr"`
 	Value        string `xml:",chardata"`
+}
+
+func decodeDocument(raw []byte, target any) error {
+	decoder := xml.NewDecoder(bytes.NewReader(raw))
+	if err := decoder.Decode(target); err != nil {
+		return err
+	}
+	if len(bytes.TrimSpace(raw[decoder.InputOffset():])) != 0 {
+		return fmt.Errorf("unexpected trailing XML")
+	}
+	return nil
 }
 
 // parseBrowseResponse is a pure function: it parses raw SOAP Browse response
@@ -191,66 +281,81 @@ type didlR struct {
 func parseBrowseResponse(raw []byte) (BrowseResult, error) {
 	var env soapBrowseEnvelope
 
-	if err := xml.Unmarshal(raw, &env); err != nil {
+	if err := decodeDocument(raw, &env); err != nil {
 		return BrowseResult{}, fmt.Errorf("dlna: parse SOAP envelope: %w", err)
 	}
 
-	resultXML := env.Body.BrowseResponse.Result
-
-	if resultXML == "" {
-		return BrowseResult{
-			TotalMatches: env.Body.BrowseResponse.TotalMatches,
-			Returned:     env.Body.BrowseResponse.NumberReturned,
-		}, nil
+	if len(env.Bodies) != 1 || len(env.Bodies[0].Responses) != 1 {
+		return BrowseResult{}, fmt.Errorf("dlna: expected one SOAP response")
 	}
-
+	r := env.Bodies[0].Responses[0]
+	if r.XMLName.Local != "BrowseResponse" || r.XMLName.Space != "urn:schemas-upnp-org:service:ContentDirectory:1" ||
+		r.Result == nil || r.NumberReturned == nil || r.TotalMatches == nil || *r.TotalMatches < *r.NumberReturned {
+		return BrowseResult{}, fmt.Errorf("dlna: invalid BrowseResponse")
+	}
 	var didl didlLite
-
-	if err := xml.Unmarshal([]byte(resultXML), &didl); err != nil {
-		return BrowseResult{}, fmt.Errorf("dlna: parse DIDL-Lite: %w", err)
-	}
-
-	out := BrowseResult{
-		TotalMatches: env.Body.BrowseResponse.TotalMatches,
-		Returned:     env.Body.BrowseResponse.NumberReturned,
-	}
-
-	for _, c := range didl.Containers {
-		out.Containers = append(out.Containers, Container{
-			ID:          c.ID,
-			ParentID:    c.ParentID,
-			Title:       c.Title,
-			ChildCount:  c.ChildCount,
-			AlbumArtURL: strings.TrimSpace(c.AlbumArt),
-		})
-	}
-
-	for i := range didl.Items {
-		it := &didl.Items[i]
-		stream := ""
-		mime := ""
-		duration := 0
-
-		if len(it.Res) > 0 {
-			stream = strings.TrimSpace(it.Res[0].Value)
-			mime = MimeFromProtocolInfo(it.Res[0].ProtocolInfo)
-			duration = ParseHMS(it.Res[0].Duration)
+	if *r.Result != "" {
+		if err := decodeDocument([]byte(*r.Result), &didl); err != nil {
+			return BrowseResult{}, fmt.Errorf("dlna: parse DIDL-Lite: %w", err)
 		}
-
-		out.Items = append(out.Items, Item{
-			ID:          it.ID,
-			ParentID:    it.ParentID,
-			Title:       it.Title,
-			Class:       it.Class,
-			Artist:      it.Artist,
-			Album:       it.Album,
-			AlbumArtURL: it.AlbumArt,
-			StreamURL:   stream,
-			MimeType:    mime,
-			DurationSec: duration,
-		})
+	}
+	if didl.XMLName.Space != "" && didl.XMLName.Space != "urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/" {
+		return BrowseResult{}, fmt.Errorf("dlna: unexpected DIDL namespace")
+	}
+	if len(didl.Objects) != *r.NumberReturned {
+		return BrowseResult{}, fmt.Errorf("dlna: inconsistent NumberReturned")
 	}
 
+	out := BrowseResult{TotalMatches: *r.TotalMatches, Returned: *r.NumberReturned, UpdateID: r.UpdateID}
+	for _, obj := range didl.Objects {
+		if obj.XMLName.Space != didl.XMLName.Space {
+			return BrowseResult{}, fmt.Errorf("dlna: unexpected object namespace")
+		}
+		if strings.TrimSpace(obj.ID) == "" {
+			return BrowseResult{}, fmt.Errorf("dlna: missing object ID")
+		}
+		art := strings.TrimSpace(obj.AlbumArt)
+		switch obj.XMLName.Local {
+		case "container":
+			folder := Container{ID: obj.ID, ParentID: obj.ParentID, Title: obj.Title, ChildCount: obj.ChildCount, AlbumArtURL: art}
+			out.Containers = append(out.Containers, folder)
+			out.Entries = append(out.Entries, Entry{Folder: &folder})
+		case "item":
+			track := Item{ID: obj.ID, ParentID: obj.ParentID, Title: obj.Title, Class: obj.Class,
+				Album: obj.Album, AlbumArtist: obj.AlbumArtist, AlbumArtURL: art}
+			for _, artist := range obj.Artists {
+				switch strings.ToLower(strings.TrimSpace(artist.Role)) {
+				case "albumartist", "album artist":
+					if track.AlbumArtist == "" {
+						track.AlbumArtist = artist.Name
+					}
+				case "", "performer", "artist":
+					if track.Artist == "" {
+						track.Artist = artist.Name
+					}
+				}
+			}
+			for _, res := range obj.Res {
+				fields := strings.SplitN(res.ProtocolInfo, ":", 4)
+				if res.XMLName.Space != didl.XMLName.Space || len(fields) != 4 || !strings.EqualFold(fields[0], "http-get") ||
+					strings.TrimSpace(fields[1]) == "" || strings.TrimSpace(fields[3]) == "" {
+					continue
+				}
+				candidate := track
+				candidate.MimeType = strings.TrimSpace(fields[2])
+				candidate.StreamURL = strings.TrimSpace(res.Value)
+				if candidate.IsAudioItem() {
+					candidate.DurationSec = ParseHMS(res.Duration)
+					track = candidate
+					break
+				}
+			}
+			out.Items = append(out.Items, track)
+			out.Entries = append(out.Entries, Entry{Track: &track})
+		default:
+			return BrowseResult{}, fmt.Errorf("dlna: unexpected DIDL object %q", obj.XMLName.Local)
+		}
+	}
 	return out, nil
 }
 
@@ -269,27 +374,20 @@ func MimeFromProtocolInfo(pi string) string {
 // ParseHMS converts a DIDL-Lite duration string in "H:MM:SS[.mmm]" format
 // to a total number of seconds.
 func ParseHMS(d string) int {
-	if d == "" {
+	parts := durationPattern.FindStringSubmatch(d)
+	if parts == nil {
 		return 0
 	}
-
-	// Strip optional fractional seconds ("0:03:42.000" -> "0:03:42").
-	if idx := strings.Index(d, "."); idx >= 0 {
-		d = d[:idx]
-	}
-
-	parts := strings.Split(d, ":")
-	if len(parts) != 3 {
+	h, err := strconv.Atoi(parts[1])
+	if err != nil || h > (int(^uint(0)>>1)-3599)/3600 {
 		return 0
 	}
-
-	h, m, s := 0, 0, 0
-	_, _ = fmt.Sscanf(parts[0], "%d", &h)
-	_, _ = fmt.Sscanf(parts[1], "%d", &m)
-	_, _ = fmt.Sscanf(parts[2], "%d", &s)
-
-	return h*3600 + m*60 + s
+	m, _ := strconv.Atoi(parts[2])
+	sec, _ := strconv.Atoi(parts[3])
+	return h*3600 + m*60 + sec
 }
+
+var durationPattern = regexp.MustCompile(`^([0-9]+):([0-5][0-9]):([0-5][0-9])([.][0-9]+)?$`)
 
 // xmlEscape returns s as XML-safe text (escapes &, <, >, ", ').
 func xmlEscape(s string) string {

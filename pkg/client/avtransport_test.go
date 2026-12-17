@@ -1,11 +1,15 @@
 package client
 
 import (
+	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAVTransportControlURL(t *testing.T) {
@@ -80,7 +84,8 @@ func TestPlayURLViaUPnP(t *testing.T) {
 			contentType: r.Header.Get("Content-Type"),
 			body:        string(b),
 		})
-		w.WriteHeader(http.StatusOK)
+		_, action, _ := strings.Cut(r.Header.Get("SOAPAction"), "#")
+		_, _ = io.WriteString(w, avReply(strings.TrimSuffix(action, `"`), ""))
 	}))
 	defer server.Close()
 
@@ -118,5 +123,117 @@ func TestPlayURLViaUPnP(t *testing.T) {
 
 	if strings.Contains(set.body, "a=1&b=2") {
 		t.Errorf("media URL was not XML-escaped in the body: %s", set.body)
+	}
+}
+
+func avReply(action, payload string) string {
+	return fmt.Sprintf(soapEnvelope, `<u:`+action+`Response xmlns:u="`+avTransportServiceType+`">`+
+		payload+"</u:"+action+"Response>")
+}
+
+func TestAVTransportActions(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, suffix, _ := strings.Cut(r.Header.Get("SOAPAction"), "#")
+		action := strings.TrimSuffix(suffix, `"`)
+		body, _ := io.ReadAll(r.Body)
+		if !strings.Contains(string(body), "<InstanceID>0</InstanceID>") || !strings.Contains(string(body), "<u:"+action+" ") {
+			t.Errorf("bad %s request %s", action, body)
+		}
+		var payload string
+		switch action {
+		case "GetTransportInfo":
+			payload = "<CurrentTransportState>PLAYING</CurrentTransportState><CurrentTransportStatus>OK</CurrentTransportStatus><CurrentSpeed>1</CurrentSpeed>"
+		case "GetPositionInfo":
+			payload = "<TrackURI>http://m/a?a=1&amp;b=2</TrackURI><RelTime>0:00:02</RelTime><TrackDuration>NOT_IMPLEMENTED</TrackDuration>"
+		case "GetCurrentTransportActions":
+			payload = "<Actions>Play, Seek,Stop</Actions>"
+		case "Seek":
+			if !strings.Contains(string(body), "<Unit>REL_TIME</Unit><Target>01:01:01</Target>") {
+				t.Errorf("bad seek %s", body)
+			}
+		case "Pause", "Stop":
+		default:
+			t.Errorf("unexpected action %q", action)
+		}
+		_, _ = io.WriteString(w, avReply(action, payload))
+	}))
+	defer server.Close()
+	c := NewClientFromHost("192.0.2.10")
+	c.avTransportURLOverride = server.URL
+	ctx := context.Background()
+	info, err := c.GetTransportInfo(ctx)
+	if err != nil || info.State != "PLAYING" || info.Status != "OK" || info.Speed != "1" {
+		t.Fatalf("transport %+v %v", info, err)
+	}
+	pos, err := c.GetPositionInfo(ctx)
+	if err != nil || pos.TrackURI != "http://m/a?a=1&b=2" || pos.RelTime != "0:00:02" || pos.TrackDuration != "NOT_IMPLEMENTED" {
+		t.Fatalf("position %+v %v", pos, err)
+	}
+	for _, err := range []error{c.AVTransportPause(ctx), c.AVTransportSeek(ctx, 3661), c.AVTransportStop(ctx)} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestAVTransportBadReplies(t *testing.T) {
+	fault := fmt.Sprintf(soapEnvelope, `<s:Fault><faultcode>s:Client</faultcode><faultstring>UPnPError</faultstring>
+<detail><UPnPError><errorCode>710</errorCode><errorDescription>Unsupported</errorDescription></UPnPError></detail></s:Fault>`)
+	for _, tc := range []struct {
+		status int
+		body   string
+	}{
+		{200, ""}, {200, "<broken"}, {200, avReply("Stop", "")},
+		{200, avReply("Pause", "<unexpected/>")}, {503, avReply("Pause", "")},
+		{500, fault}, {200, fault}, {200, strings.Repeat("x", 1<<20+1)},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(tc.status)
+			_, _ = io.WriteString(w, tc.body)
+		}))
+		c := NewClientFromHost("192.0.2.10")
+		c.avTransportURLOverride = server.URL
+		err := c.AVTransportPause(context.Background())
+		server.Close()
+		if err == nil {
+			t.Errorf("accepted unexpected reply HTTP %d", tc.status)
+		}
+		var f *AVTransportFault
+		if tc.body == fault && (!errors.As(err, &f) || f.UPnPCode != 710 || f.Description != "Unsupported" || f.HTTPStatus != tc.status || f.Action != "Pause") {
+			t.Errorf("fault details lost: %v", err)
+		}
+	}
+}
+
+func TestAVTransportContextAndUnsupportedSeek(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.Header.Get("SOAPAction"), "#GetCurrentTransportActions") {
+			_, _ = io.WriteString(w, avReply("GetCurrentTransportActions", "<Actions>Play,Stop</Actions>"))
+			return
+		}
+		if !strings.Contains(r.Header.Get("SOAPAction"), "#Play") {
+			t.Errorf("unexpected request %s", r.Header.Get("SOAPAction"))
+		}
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+		case <-time.After(time.Second):
+		}
+	}))
+	defer server.Close()
+	c := NewClientFromHost("192.0.2.10")
+	c.avTransportURLOverride = server.URL
+	if c.AVTransportSeek(context.Background(), 1) == nil {
+		t.Fatal("unsupported Seek succeeded")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := c.AVTransportPlayContext(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel: %v", err)
+	}
+	ctx, cancel = context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if err := c.AVTransportPlayContext(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("timeout: %v", err)
 	}
 }
