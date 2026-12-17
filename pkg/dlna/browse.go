@@ -52,7 +52,7 @@ type Container struct {
 	AlbumArtURL string
 }
 
-// Item describes a track and its first eligible HTTP audio resource.
+// Item describes a DIDL item and its first eligible HTTP audio resource, if any.
 type Item struct {
 	ID          string
 	ParentID    string
@@ -93,7 +93,7 @@ func (it Item) IsAudioItem() bool {
 }
 
 // BrowseFolder reads one folder, failing atomically on inconsistent pages.
-// Returned counts raw objects, including excluded resources.
+// Returned counts all objects, including items without playable audio.
 func BrowseFolder(ctx context.Context, srv discovery.MediaServer, id string) (BrowseResult, error) {
 	var out BrowseResult
 	seen := make(map[string]bool)
@@ -341,15 +341,17 @@ func parseBrowseResponse(raw []byte) (BrowseResult, error) {
 					strings.TrimSpace(fields[1]) == "" || strings.TrimSpace(fields[3]) == "" {
 					continue
 				}
-				track.MimeType = strings.TrimSpace(fields[2])
-				track.StreamURL = strings.TrimSpace(res.Value)
-				if track.IsAudioItem() {
-					track.DurationSec = ParseHMS(res.Duration)
-					out.Items = append(out.Items, track)
-					out.Entries = append(out.Entries, Entry{Track: &track})
+				candidate := track
+				candidate.MimeType = strings.TrimSpace(fields[2])
+				candidate.StreamURL = strings.TrimSpace(res.Value)
+				if candidate.IsAudioItem() {
+					candidate.DurationSec = ParseHMS(res.Duration)
+					track = candidate
 					break
 				}
 			}
+			out.Items = append(out.Items, track)
+			out.Entries = append(out.Entries, Entry{Track: &track})
 		default:
 			return BrowseResult{}, fmt.Errorf("dlna: unexpected DIDL object %q", obj.XMLName.Local)
 		}
