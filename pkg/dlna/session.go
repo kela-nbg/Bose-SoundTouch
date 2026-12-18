@@ -499,12 +499,19 @@ func (s *Session) poll(generation uint64, now func() time.Time) {
 		s.view.State = Paused
 		s.schedule()
 	case r.State == "PLAYING" || r.State == "STOPPED":
-		if duration := s.view.Tracks[s.view.Index].DurationSec; duration > 0 && duration != r.Duration {
-			r.Duration = 0
+		// Bose can retain the selected URI and RelTime but report a zero
+		// TrackDuration throughout playback. checkOwner verified the source
+		// and any nonempty URI. Never substitute for a conflicting clock.
+		catalog := s.view.Tracks[s.view.Index].DurationSec
+		switch {
+		case r.Duration == 0 && catalog > 0 && r.URI == s.lastURI:
+			r.Duration = catalog
+		case catalog > 0 && r.Duration != catalog:
+			r.Duration = -1
 		}
-		if r.URI != "" && s.evidence.ended(r, now()) {
+		if s.evidence.ended(r, now()) {
 			_ = s.step(context.Background(), 1, true)
-		} else if r.State == "STOPPED" && (r.URI == "" || s.evidence.confirm.IsZero()) {
+		} else if r.State == "STOPPED" && s.evidence.confirm.IsZero() {
 			s.invalidate()
 			s.view.State = Stopped
 			s.schedule()
@@ -527,7 +534,13 @@ func (p *progress) ended(r Reading, now time.Time) bool {
 		*p = progress{}
 		return false
 	}
-	gap := now.Sub(p.last)
+	// Polling waits an interval *after* each renderer read. Bound each
+	// interval separately, including the two STOPPED observations.
+	previous := p.last
+	if !p.confirm.IsZero() {
+		previous = p.confirm
+	}
+	gap := now.Sub(previous)
 	consistent := p.duration == r.Duration && gap >= interval && gap <= 4*interval
 	if r.State == "PLAYING" {
 		delta := r.Position - p.pos
@@ -535,17 +548,22 @@ func (p *progress) ended(r Reading, now time.Time) bool {
 		*p = progress{last: now, pos: r.Position, duration: r.Duration, advanced: advanced}
 		return false
 	}
-	left := p.duration - p.pos
-	if !consistent || !p.advanced || left > 2 || r.Position != r.Duration ||
-		gap < time.Duration(left)*time.Second {
+	// checkOwner permits an explicitly cleared URI only while stopped.
+	// Require the same positive end clock twice, even if the URI clears.
+	// A reset to zero is indistinguishable from an external Stop.
+	if !consistent || !p.advanced || r.Position != r.Duration {
 		*p = progress{}
 		return false
 	}
-	if p.confirm.IsZero() {
-		p.confirm = now
+	if !p.confirm.IsZero() {
+		return true
+	}
+	if p.duration-p.pos > int(gap/time.Second) {
+		*p = progress{}
 		return false
 	}
-	return now.Sub(p.confirm) >= interval
+	p.confirm = now
+	return false
 }
 
 // Command is checked and applied under the same lock as automatic transitions.

@@ -571,3 +571,140 @@ func TestSessionPreviousConflict(t *testing.T) {
 		}
 	}
 }
+
+// Drive only server polls after playback starts. No status request or
+// browser command is needed to consume the end of a shuffled track.
+func TestSessionServerContinuation(t *testing.T) {
+	for _, clearAt := range []int{0, 11, 14} {
+		s, f := sessionFixture(t, 0)
+		sessionOK(t, s.Modes(RepeatOff, true))
+		gen, next := s.view.Generation, s.order[1]
+		wantURI := s.view.Tracks[next].StreamURL
+		for _, sec := range []int{5, 7, 11, 14} {
+			r := playbackSample(s, sec)
+			if clearAt != 0 && sec >= clearAt {
+				r.URI = ""
+			}
+			sampleAt(s, f, sec, r)
+			t.Logf("t=%ds renderer=%+v generation=%d owned=%t state=%s writes=%v",
+				sec, r, s.view.Generation, s.owned, s.view.State, f.calls)
+			if sec < 14 && (s.view.Generation != gen || len(f.calls) != 2) {
+				t.Fatal("premature transition")
+			}
+		}
+		s.poll(gen, time.Now)
+		if s.view.Index != next || s.view.State != Playing || !s.owned ||
+			!slices.Equal(f.calls, []string{"http://music/a", "play", wantURI, "play"}) {
+			t.Fatal(s.view, f.calls)
+		}
+	}
+}
+
+func TestSessionClearedEndGuards(t *testing.T) {
+	for _, change := range []func(*Reading){
+		func(r *Reading) { r.Position = -1 },
+		func(r *Reading) { r.Position = 0 },
+		func(r *Reading) { r.Position, r.Duration = 11, 11 },
+		func(r *Reading) { r.Duration = 0 },
+		func(r *Reading) { r.Source = "AUX" },
+		func(r *Reading) { r.URI = "http://music/other" },
+		func(r *Reading) { r.Status = "ERROR_OCCURRED" },
+	} {
+		s, f := sessionFixture(t, 0)
+		for _, sec := range []int{7, 9} {
+			sampleAt(s, f, sec, playbackSample(s, sec))
+		}
+		end := playbackSample(s, 11)
+		end.URI = ""
+		sampleAt(s, f, 11, end)
+		change(&end)
+		sampleAt(s, f, 13, end)
+		if len(f.calls) != 2 || s.view.State == Playing {
+			t.Fatal(end, s.view, f.calls)
+		}
+	}
+}
+
+func TestSessionEndReadFailure(t *testing.T) {
+	for _, err := range []error{ErrOwnership, ErrReadback} {
+		s, f := sessionFixture(t, 0)
+		nearEnd(s, f)
+		end := playbackSample(s, 11)
+		f.read = func(context.Context) (Reading, error) { return end, err }
+		s.poll(s.view.Generation, func() time.Time { return time.Unix(11, 0) })
+		sampleAt(s, f, 12, end)
+		if len(f.calls) != 2 || (err == ErrOwnership && s.view.Device != "") ||
+			(err == ErrReadback && s.view.State != Failed) {
+			t.Fatal(err, s.view, f.calls)
+		}
+	}
+}
+
+func TestSessionBoseZeroDuration(t *testing.T) {
+	const uri = "http://music/22$@524920"
+	for _, device := range []string{"ST10", "Wireless Link"} {
+		t.Run(device, func(t *testing.T) {
+			folder := sessionFolder()
+			for _, name := range []string{"e", "22$@524920", "g"} {
+				folder.Entries = append(folder.Entries, Entry{Track: &Item{
+					StreamURL: "http://music/" + name, MimeType: "audio/mpeg", DurationSec: 82,
+				}})
+			}
+			s, f := NewSessionWithSource(rand.NewPCG(42, 17)), &testRenderer{}
+			s.manual = true
+			sessionOK(t, s.Select(t.Context(), device, f, folder, 5))
+			sessionOK(t, s.Play(t.Context()))
+			gen := s.Snapshot().Generation
+			for _, sec := range []int{78, 80, 82, 84} {
+				r := Reading{"UPNP", uri, "PLAYING", "OK", sec, 0}
+				if sec >= 82 {
+					r.State, r.Position = "STOPPED", 82
+				} else if device == "Wireless Link" {
+					// Also exercise a duration that drops to zero only at STOPPED.
+					r.Duration = 82
+				}
+				f.current = r
+				sampleAt(s, f, sec, r)
+				t.Logf("t=%ds renderer=%+v generation=%d owned=%t index=%d state=%s writes=%v",
+					sec, r, s.view.Generation, s.owned, s.view.Index, s.view.State, f.calls)
+				if sec < 84 && len(f.calls) != 2 {
+					t.Fatal("advanced without confirmation")
+				}
+			}
+			s.poll(gen, time.Now)
+			if s.view.Index != 6 || s.view.State != Playing || !s.owned ||
+				!slices.Equal(f.calls, []string{uri, "play", "http://music/g", "play"}) {
+				t.Fatal(s.view, f.calls)
+			}
+		})
+	}
+}
+
+func TestSessionCatalogEndGuards(t *testing.T) {
+	for _, change := range []func(*Reading){
+		func(r *Reading) { r.Duration = -1 },
+		func(r *Reading) { r.Duration, r.Position = 11, 11 },
+		func(r *Reading) { r.Position = 9 },
+		func(r *Reading) { r.URI = "" },
+		func(r *Reading) { r.URI = "http://music/other" },
+		func(r *Reading) { r.Source = "AUX" },
+		func(r *Reading) { r.Status = "ERROR_OCCURRED" },
+		func(r *Reading) { r.State = "PAUSED_PLAYBACK" },
+	} {
+		s, f := sessionFixture(t, 0)
+		s.view.Tracks[0].DurationSec = 10
+		for sec := 8; sec <= 11; sec++ {
+			r := playbackSample(s, sec)
+			if sec >= 10 {
+				r.Duration = 0
+			}
+			if sec == 11 {
+				change(&r)
+			}
+			sampleAt(s, f, sec, r)
+		}
+		if len(f.calls) != 2 || s.view.State == Playing {
+			t.Fatal(s.view, f.calls)
+		}
+	}
+}

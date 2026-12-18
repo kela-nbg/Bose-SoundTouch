@@ -66,15 +66,21 @@ func playbackReading(info client.AVTransportInfo, pos client.AVPositionInfo, bod
 	if len(expected) > 0 && playing.Device != "" && playing.Device != expected[0] {
 		return dlna.Reading{}, dlna.ErrOwnership
 	}
-	position := dlna.ParseHMS(pos.RelTime)
-	if position == 0 && pos.RelTime != "0:00:00" && pos.RelTime != "00:00:00" {
-		position = -1
-	}
 	return dlna.Reading{
 		Source: strings.TrimSpace(playing.Source), URI: pos.TrackURI,
 		Status: info.Status, State: info.State,
-		Position: position, Duration: dlna.ParseHMS(pos.TrackDuration),
+		Position: transportSeconds(pos.RelTime), Duration: transportSeconds(pos.TrackDuration),
 	}, nil
+}
+
+// ParseHMS also returns zero for absent or invalid clocks. Only an explicit
+// zero duration can enable the selected track's catalog fallback.
+func transportSeconds(clock string) int {
+	seconds := dlna.ParseHMS(clock)
+	if seconds == 0 && clock != "0:00:00" && clock != "00:00:00" {
+		return -1
+	}
+	return seconds
 }
 
 // Session serializes all writes. Only the first explicit selection may
