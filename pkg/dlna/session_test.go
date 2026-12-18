@@ -639,3 +639,72 @@ func TestSessionEndReadFailure(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionBoseZeroDuration(t *testing.T) {
+	const uri = "http://music/22$@524920"
+	for _, device := range []string{"ST10", "Wireless Link"} {
+		t.Run(device, func(t *testing.T) {
+			folder := sessionFolder()
+			for _, name := range []string{"e", "22$@524920", "g"} {
+				folder.Entries = append(folder.Entries, Entry{Track: &Item{
+					StreamURL: "http://music/" + name, MimeType: "audio/mpeg", DurationSec: 82,
+				}})
+			}
+			s, f := NewSessionWithSource(rand.NewPCG(42, 17)), &testRenderer{}
+			s.manual = true
+			sessionOK(t, s.Select(t.Context(), device, f, folder, 5))
+			sessionOK(t, s.Play(t.Context()))
+			gen := s.Snapshot().Generation
+			for _, sec := range []int{78, 80, 82, 84} {
+				r := Reading{"UPNP", uri, "PLAYING", "OK", sec, 0}
+				if sec >= 82 {
+					r.State, r.Position = "STOPPED", 82
+				} else if device == "Wireless Link" {
+					// Also exercise a duration that drops to zero only at STOPPED.
+					r.Duration = 82
+				}
+				f.current = r
+				sampleAt(s, f, sec, r)
+				t.Logf("t=%ds renderer=%+v generation=%d owned=%t index=%d state=%s writes=%v",
+					sec, r, s.view.Generation, s.owned, s.view.Index, s.view.State, f.calls)
+				if sec < 84 && len(f.calls) != 2 {
+					t.Fatal("advanced without confirmation")
+				}
+			}
+			s.poll(gen, time.Now)
+			if s.view.Index != 6 || s.view.State != Playing || !s.owned ||
+				!slices.Equal(f.calls, []string{uri, "play", "http://music/g", "play"}) {
+				t.Fatal(s.view, f.calls)
+			}
+		})
+	}
+}
+
+func TestSessionCatalogEndGuards(t *testing.T) {
+	for _, change := range []func(*Reading){
+		func(r *Reading) { r.Duration = -1 },
+		func(r *Reading) { r.Duration, r.Position = 11, 11 },
+		func(r *Reading) { r.Position = 9 },
+		func(r *Reading) { r.URI = "" },
+		func(r *Reading) { r.URI = "http://music/other" },
+		func(r *Reading) { r.Source = "AUX" },
+		func(r *Reading) { r.Status = "ERROR_OCCURRED" },
+		func(r *Reading) { r.State = "PAUSED_PLAYBACK" },
+	} {
+		s, f := sessionFixture(t, 0)
+		s.view.Tracks[0].DurationSec = 10
+		for sec := 8; sec <= 11; sec++ {
+			r := playbackSample(s, sec)
+			if sec >= 10 {
+				r.Duration = 0
+			}
+			if sec == 11 {
+				change(&r)
+			}
+			sampleAt(s, f, sec, r)
+		}
+		if len(f.calls) != 2 || s.view.State == Playing {
+			t.Fatal(s.view, f.calls)
+		}
+	}
+}

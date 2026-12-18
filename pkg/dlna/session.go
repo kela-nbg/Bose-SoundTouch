@@ -499,8 +499,15 @@ func (s *Session) poll(generation uint64, now func() time.Time) {
 		s.view.State = Paused
 		s.schedule()
 	case r.State == "PLAYING" || r.State == "STOPPED":
-		if duration := s.view.Tracks[s.view.Index].DurationSec; duration > 0 && duration != r.Duration {
-			r.Duration = 0
+		// Bose can retain the selected URI and RelTime but report a zero
+		// TrackDuration throughout playback. checkOwner verified the source
+		// and any nonempty URI. Never substitute for a conflicting clock.
+		catalog := s.view.Tracks[s.view.Index].DurationSec
+		switch {
+		case r.Duration == 0 && catalog > 0 && r.URI == s.lastURI:
+			r.Duration = catalog
+		case catalog > 0 && r.Duration != catalog:
+			r.Duration = -1
 		}
 		if s.evidence.ended(r, now()) {
 			_ = s.step(context.Background(), 1, true)

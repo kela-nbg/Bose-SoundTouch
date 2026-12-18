@@ -47,3 +47,19 @@ func TestDLNAStoppedSourceEvidence(t *testing.T) {
 		}
 	}
 }
+
+func TestDLNABoseStoppedClocks(t *testing.T) {
+	info := client.AVTransportInfo{State: "STOPPED", Status: "OK"}
+	pos := client.AVPositionInfo{TrackURI: "http://music/22$@524920", RelTime: "0:01:22"}
+	for clock, want := range map[string]int{
+		"0:00:00": 0, "00:00:00": 0, "0:01:22": 82,
+		"": -1, "NOT_IMPLEMENTED": -1, "0:00:99": -1,
+	} {
+		pos.TrackDuration = clock
+		r, err := playbackReading(info, pos, strings.NewReader(`<nowPlaying source="UPNP"/>`))
+		if err != nil || r.Duration != want || r.Position != 82 || r.URI != pos.TrackURI ||
+			r.Source != "UPNP" || r.State != "STOPPED" || r.Status != "OK" {
+			t.Fatalf("duration %q: %+v, %v", clock, r, err)
+		}
+	}
+}
