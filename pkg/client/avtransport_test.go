@@ -237,3 +237,18 @@ func TestAVTransportContextAndUnsupportedSeek(t *testing.T) {
 		t.Fatalf("timeout: %v", err)
 	}
 }
+
+func TestAVTransportClearedURI(t *testing.T) {
+	for _, payload := range []string{"<TrackURI/>", "<Track>0</Track>", "<TrackURI/><TrackURI>other</TrackURI>"} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, avReply("GetPositionInfo", payload))
+		}))
+		c := NewClientFromHost("192.0.2.10")
+		c.avTransportURLOverride = server.URL
+		pos, err := c.GetPositionInfo(t.Context())
+		server.Close()
+		if (err == nil) != (payload == "<TrackURI/>") || pos.TrackURI != "" {
+			t.Fatal(payload, pos, err)
+		}
+	}
+}

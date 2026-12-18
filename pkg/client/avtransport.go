@@ -114,12 +114,20 @@ func (c *Client) GetTransportInfo(ctx context.Context) (AVTransportInfo, error) 
 }
 
 func (c *Client) GetPositionInfo(ctx context.Context) (AVPositionInfo, error) {
-	var info AVPositionInfo
-	err := c.soapAVTransport(ctx, "GetPositionInfo", "", &info)
-	if err == nil && info == (AVPositionInfo{}) {
-		err = fmt.Errorf("empty GetPositionInfo response")
+	// Stop may explicitly clear TrackURI. A missing or duplicate element
+	// cannot establish that the renderer cleared the previous selection.
+	var reply struct {
+		AVPositionInfo
+		TrackURI []string
 	}
-	return info, err
+	if err := c.soapAVTransport(ctx, "GetPositionInfo", "", &reply); err != nil {
+		return AVPositionInfo{}, err
+	}
+	if len(reply.TrackURI) != 1 {
+		return AVPositionInfo{}, fmt.Errorf("expected one GetPositionInfo TrackURI")
+	}
+	reply.AVPositionInfo.TrackURI = reply.TrackURI[0]
+	return reply.AVPositionInfo, nil
 }
 
 func (c *Client) GetCurrentTransportActions(ctx context.Context) ([]string, error) {

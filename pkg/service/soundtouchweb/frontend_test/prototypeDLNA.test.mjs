@@ -106,3 +106,36 @@ test('DLNA API binds the physical speaker and epoch, leaving Bose endpoints sepa
         'library/play', 'providers/radiobrowser/play', 'presets', 'volume/23', 'action/source',
     ].map(path => '/api/control/devices/one/' + path));
 });
+
+test('paused Next and Previous follow the stopped selection across late polls', async () => {
+    const paused = { generation: 4, device: 'A', state: 'paused', index: 0, track: { name: 'First' } };
+    const calls = [];
+    let release;
+    const delayed = new Promise(resolve => { release = resolve; });
+    let initial = true;
+    const controller = createDLNAController({
+        dlnaStatus: async () => initial ? ok(paused) : delayed,
+        dlnaCommand: async (speaker, command) => {
+            assert.equal(speaker, target);
+            calls.push(command);
+            const next = command.action === 'next';
+            return ok({ ...paused, generation: command.generation + 1, state: 'stopped',
+                index: next ? 1 : 0, track: { name: next ? 'Second' : 'First' } });
+        },
+    }, () => {});
+    await controller.refresh();
+    const run = action => controller.run(target, {
+        ...dlnaActions(controller.state())[action], generation: controller.state().generation,
+    });
+    initial = false;
+    const late = controller.refresh();
+    await run('next');
+    release(ok(paused));
+    assert.equal(await late, false);
+    assert.equal(controller.state().track.name, 'Second');
+    assert.equal(await controller.run({ ...target, hardwareId: 'B' }, { action: 'previous', generation: 5 }), false);
+    await run('previous');
+    assert.equal(controller.state().track.name, 'First');
+    assert.equal(controller.state().state, 'stopped');
+    assert.deepEqual(calls, [{ action: 'next', generation: 4 }, { action: 'previous', generation: 5 }]);
+});

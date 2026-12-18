@@ -9,6 +9,12 @@ import (
 	"time"
 )
 
+var (
+	ErrStaleCommand = errors.New("stale DLNA command")
+	ErrOwnership    = errors.New("DLNA ownership changed")
+	ErrReadback     = errors.New("DLNA playback unconfirmed")
+)
+
 type RepeatMode int
 
 const (
@@ -102,6 +108,10 @@ func (s *Session) invalidate() {
 }
 
 func (s *Session) fail(err error) error {
+	if errors.Is(err, ErrOwnership) {
+		s.release()
+		return ErrOwnership
+	}
 	s.invalidate()
 	s.view.State = Failed
 	s.view.LastError = err.Error()
@@ -203,26 +213,31 @@ func (s *Session) start(ctx context.Context, resume bool) error {
 	s.invalidate()
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
-	if resume {
-		r, err := s.target.ReadPlayback(ctx)
-		if err != nil {
-			return s.fail(err)
-		}
-		if err := s.checkOwner(r); err != nil {
-			return err
-		}
-		if r.State != "PAUSED_PLAYBACK" {
-			return s.fail(errors.New("DLNA pause no longer confirmed"))
-		}
-	} else {
+	if !resume {
 		s.owned = true
 		s.lastURI = s.view.Tracks[s.view.Index].StreamURL
-		if err := s.target.SetAVTransportURIContext(ctx, s.view.Tracks[s.view.Index].StreamURL); err != nil {
+		if err := s.target.SetAVTransportURIContext(ctx, s.lastURI); err != nil {
 			return s.fail(err)
 		}
 	}
-	if err := s.target.AVTransportPlayContext(ctx); err != nil {
-		return s.fail(err)
+	// Some renderers start on SetURI. Never send a redundant Play.
+	r, err := s.observe(ctx)
+	if err != nil {
+		return err
+	}
+	if r.URI == "" {
+		return s.fail(ErrReadback)
+	}
+	if r.State != "PLAYING" {
+		if (resume && r.State != "PAUSED_PLAYBACK") || (!resume && r.State != "STOPPED" && r.State != "PAUSED_PLAYBACK") {
+			return s.fail(ErrReadback)
+		}
+		if err := s.target.AVTransportPlayContext(ctx); err != nil {
+			return s.fail(err)
+		}
+		if err := s.confirm(ctx, "PLAYING"); err != nil {
+			return err
+		}
 	}
 	s.view.State = Playing
 	s.schedule()
@@ -242,8 +257,14 @@ func (s *Session) pause(ctx context.Context) error {
 	s.invalidate()
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
+	if err := s.confirm(ctx, "PLAYING"); err != nil {
+		return err
+	}
 	if err := s.target.AVTransportPause(ctx); err != nil {
 		return s.fail(err)
+	}
+	if err := s.confirm(ctx, "PAUSED_PLAYBACK"); err != nil {
+		return err
 	}
 	s.view.State = Paused
 	s.schedule()
@@ -261,8 +282,24 @@ func (s *Session) stop(ctx context.Context) error {
 	if s.owned {
 		ctx, cancel := context.WithTimeout(ctx, budget)
 		defer cancel()
-		if err := s.target.AVTransportStop(ctx); err != nil {
-			return s.fail(err)
+		r, err := s.observe(ctx)
+		if err != nil {
+			return err
+		}
+		if (s.view.State == Paused && r.State == "PLAYING") ||
+			(s.view.State == Stopped && r.State != "STOPPED") {
+			return s.fail(ErrOwnership)
+		}
+		if r.State != "STOPPED" {
+			if r.State != "PLAYING" && r.State != "PAUSED_PLAYBACK" {
+				return s.fail(ErrReadback)
+			}
+			if err := s.target.AVTransportStop(ctx); err != nil {
+				return s.fail(err)
+			}
+			if err := s.confirm(ctx, "STOPPED"); err != nil {
+				return err
+			}
 		}
 	}
 	s.view.State = Stopped
@@ -362,16 +399,42 @@ func (s *Session) schedule() {
 	}
 }
 
+func (s *Session) observe(ctx context.Context) (Reading, error) {
+	r, err := s.target.ReadPlayback(ctx)
+	if errors.Is(err, ErrOwnership) {
+		s.release()
+		return Reading{}, ErrOwnership
+	}
+	if err != nil || ctx.Err() != nil {
+		return Reading{}, s.fail(ErrReadback)
+	}
+	return r, s.checkOwner(r)
+}
+
+func (s *Session) confirm(ctx context.Context, state string) error {
+	r, err := s.observe(ctx)
+	if err != nil {
+		return err
+	}
+	if r.State != state {
+		return s.fail(ErrReadback)
+	}
+	return nil
+}
+
 func (s *Session) checkOwner(r Reading) error {
 	if r.Source == "" {
-		return s.fail(errors.New("missing Bose source"))
+		return s.fail(ErrReadback)
 	}
-	if r.Source != "UPNP" || (r.URI != "" && r.URI != s.lastURI) {
+	// A stopped selection is local. Its index can differ from the last
+	// loaded URI, and Stop may clear that URI entirely.
+	if r.Source != "UPNP" || (r.URI != "" && r.URI != s.lastURI) ||
+		(!s.owned && (r.State == "PLAYING" || r.State == "PAUSED_PLAYBACK")) {
 		s.release()
-		return errors.New("DLNA source changed")
+		return ErrOwnership
 	}
-	if s.owned && (r.Status != "OK" || r.URI == "") {
-		return s.fail(errors.New("unconfirmed DLNA transport"))
+	if r.Status != "OK" || (r.State != "STOPPED" && (r.URI == "" || !s.owned)) {
+		return s.fail(ErrReadback)
 	}
 	return nil
 }
@@ -398,6 +461,10 @@ func (s *Session) poll(generation uint64, now func() time.Time) {
 		return
 	}
 	s.cancel = nil
+	if errors.Is(err, ErrOwnership) {
+		s.release()
+		return
+	}
 	if err != nil {
 		if !s.owned || s.view.State == Failed {
 			s.schedule()
@@ -408,6 +475,19 @@ func (s *Session) poll(generation uint64, now func() time.Time) {
 	}
 	if s.checkOwner(r) != nil {
 		return
+	}
+	if s.view.State == Stopped && r.State != "STOPPED" {
+		s.release()
+		return
+	}
+	if s.view.State == Paused && r.State != "PAUSED_PLAYBACK" {
+		if r.State != "STOPPED" {
+			s.release()
+			return
+		}
+		s.invalidate()
+		s.owned = false
+		s.view.State = Stopped
 	}
 	if s.view.State != Playing {
 		s.schedule()
@@ -422,9 +502,9 @@ func (s *Session) poll(generation uint64, now func() time.Time) {
 		if duration := s.view.Tracks[s.view.Index].DurationSec; duration > 0 && duration != r.Duration {
 			r.Duration = 0
 		}
-		if s.evidence.ended(r, now()) {
+		if r.URI != "" && s.evidence.ended(r, now()) {
 			_ = s.step(context.Background(), 1, true)
-		} else if r.State == "STOPPED" && s.evidence.confirm.IsZero() {
+		} else if r.State == "STOPPED" && (r.URI == "" || s.evidence.confirm.IsZero()) {
 			s.invalidate()
 			s.view.State = Stopped
 			s.schedule()
@@ -482,19 +562,34 @@ type Command struct {
 func (s *Session) Apply(ctx context.Context, c Command) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if ctx.Err() != nil || c.Generation != s.view.Generation || c.Device == "" ||
-		(c.Action != "select" && c.Device != s.view.Device) {
-		return errors.New("stale DLNA command")
+	if ctx.Err() != nil || c.Generation != s.view.Generation {
+		return ErrStaleCommand
+	}
+	if c.Device == "" || (c.Action != "select" && c.Device != s.view.Device) {
+		return ErrOwnership
 	}
 	if s.lastURI != "" && (s.owned || c.Action != "select") {
 		check, cancel := context.WithTimeout(ctx, budget)
 		defer cancel()
-		r, err := s.target.ReadPlayback(check)
+		r, err := s.observe(check)
 		if err != nil {
 			return err
 		}
-		if err := s.checkOwner(r); err != nil {
-			return err
+		if (s.view.State == Paused && r.State == "PLAYING") || (s.view.State == Stopped && r.State != "STOPPED") {
+			s.release()
+			return ErrOwnership
+		}
+		if r.State == "STOPPED" && s.view.State != Failed && s.view.State != Stopped {
+			s.invalidate()
+			s.schedule()
+			s.owned = false
+			s.view.State = Stopped
+		} else if s.view.State == Playing && r.State == "PAUSED_PLAYBACK" {
+			s.invalidate()
+			s.schedule()
+			s.view.State = Paused
+		} else if r.State != "PLAYING" && r.State != "PAUSED_PLAYBACK" && r.State != "STOPPED" {
+			return s.fail(ErrReadback)
 		}
 	}
 	switch c.Action {

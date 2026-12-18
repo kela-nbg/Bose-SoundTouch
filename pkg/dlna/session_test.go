@@ -11,9 +11,11 @@ import (
 )
 
 type testRenderer struct {
-	calls []string
-	fault string
-	read  func(context.Context) (Reading, error)
+	current Reading
+	ignore  string
+	calls   []string
+	fault   string
+	read    func(context.Context) (Reading, error)
 }
 
 func (f *testRenderer) call(ctx context.Context, action string) error {
@@ -23,6 +25,18 @@ func (f *testRenderer) call(ctx context.Context, action string) error {
 	f.calls = append(f.calls, action)
 	if action == f.fault {
 		return errors.New("SOAP fault")
+	}
+	if action != f.ignore {
+		switch action {
+		case "play":
+			f.current.State = "PLAYING"
+		case "pause":
+			f.current.State = "PAUSED_PLAYBACK"
+		case "stop":
+			f.current.State = "STOPPED"
+		default:
+			f.current = Reading{Source: "UPNP", Status: "OK", State: "STOPPED", URI: action}
+		}
 	}
 	return nil
 }
@@ -44,7 +58,11 @@ func (f *testRenderer) AVTransportStop(ctx context.Context) error {
 }
 
 func (f *testRenderer) ReadPlayback(ctx context.Context) (Reading, error) {
-	return f.read(ctx)
+	if read := f.read; read != nil {
+		f.read = nil
+		return read(ctx)
+	}
+	return f.current, nil
 }
 
 func sessionFolder() BrowseResult {
@@ -319,17 +337,30 @@ func TestSessionConcurrentPlay(t *testing.T) {
 	}
 }
 
-func TestSessionUnconfirmedStopStillRequiresRelease(t *testing.T) {
-	s, f := sessionFixture(t, 0)
-	sampleAt(s, f, 10, playbackSample(s, 10))
-	other := &testRenderer{}
-	sessionOK(t, s.Select(t.Context(), "WLA", other, sessionFolder(), 0))
-	if !slices.Equal(f.calls, []string{"http://music/a", "play", "stop"}) || len(other.calls) != 0 {
-		t.Fatal(f.calls, other.calls)
-	}
-	sessionOK(t, s.Play(t.Context()))
-	if !slices.Equal(other.calls, []string{"http://music/a", "play"}) {
-		t.Fatal(other.calls)
+func TestSessionStoppedHandoff(t *testing.T) {
+	for _, restarted := range []bool{false, true} {
+		s, f := sessionFixture(t, 0)
+		f.current = playbackSample(s, 10)
+		sampleAt(s, f, 10, f.current)
+		if restarted {
+			f.current.State = "PLAYING"
+		}
+		other := &testRenderer{}
+		err := s.Select(t.Context(), "WLA", other, sessionFolder(), 0)
+		if len(f.calls) != 2 || len(other.calls) != 0 {
+			t.Fatal(f.calls, other.calls)
+		}
+		if restarted {
+			if !errors.Is(err, ErrOwnership) || s.Snapshot().Device != "" {
+				t.Fatal("foreign restart retained", err, s.Snapshot())
+			}
+			continue
+		}
+		sessionOK(t, err)
+		sessionOK(t, s.Play(t.Context()))
+		if !slices.Equal(other.calls, []string{"http://music/a", "play"}) {
+			t.Fatal(other.calls)
+		}
 	}
 }
 
@@ -438,5 +469,105 @@ func TestSessionShuffleDrawsOnNaturalWrap(t *testing.T) {
 	sampleAt(s, f, 11, playbackSample(s, 11))
 	if before == 0 || source.draws <= before || s.cursor != 0 {
 		t.Fatal("shuffle did not draw a new cycle")
+	}
+}
+
+func TestSessionPausedRoundTrip(t *testing.T) {
+	for _, clearURI := range []bool{false, true} {
+		s, f := sessionFixture(t, 0)
+		apply := func(action string) error {
+			return s.Apply(t.Context(), Command{Device: "ST10", Action: action, Generation: s.Snapshot().Generation})
+		}
+		sessionOK(t, apply("pause"))
+		old := s.Snapshot().Generation
+		entered, done := make(chan struct{}), make(chan struct{})
+		f.read = func(ctx context.Context) (Reading, error) {
+			close(entered)
+			<-ctx.Done()
+			return Reading{Source: "AUX"}, nil
+		}
+		go func() {
+			defer close(done)
+			s.poll(old, time.Now)
+		}()
+		<-entered
+		sessionOK(t, apply("next"))
+		<-done
+		if v := s.Snapshot(); v.Index != 1 || v.State != Stopped {
+			t.Fatal(v)
+		}
+		if clearURI {
+			f.current.URI = ""
+		}
+		gen := s.Snapshot().Generation
+		s.poll(gen, time.Now)
+		sessionOK(t, s.Apply(t.Context(), Command{Device: "ST10", Action: "previous", Generation: gen}))
+		if v := s.Snapshot(); v.Index != 0 || v.State != Stopped || v.Device != "ST10" ||
+			!slices.Equal(f.calls, []string{"http://music/a", "play", "pause", "stop"}) {
+			t.Fatal(v, f.calls)
+		}
+	}
+}
+
+func TestSessionIgnoredAcknowledgements(t *testing.T) {
+	for _, action := range []string{"pause", "stop", "play"} {
+		s, f := sessionFixture(t, 0)
+		if action == "play" {
+			sessionOK(t, s.Pause(t.Context()))
+		}
+		f.ignore = action
+		if s.Apply(t.Context(), Command{Action: action, Device: "ST10", Generation: s.Snapshot().Generation}) == nil ||
+			s.Snapshot().State != Failed {
+			t.Fatal("accepted unverified", action, s.Snapshot())
+		}
+	}
+}
+
+func TestSessionStoppedTakeover(t *testing.T) {
+	for _, change := range []func(*Reading){
+		func(r *Reading) { r.Source = "AUX" },
+		func(r *Reading) { r.URI = "http://music/foreign" },
+		func(r *Reading) { r.State = "PLAYING" },
+	} {
+		s, f := sessionFixture(t, 0)
+		sessionOK(t, s.Stop(t.Context()))
+		change(&f.current)
+		err := s.Apply(t.Context(), Command{Action: "previous", Device: "ST10", Generation: s.Snapshot().Generation})
+		if err == nil || s.Snapshot().Device != "" || len(f.calls) != 3 {
+			t.Fatal("accepted takeover", err, s.Snapshot(), f.calls)
+		}
+	}
+}
+
+func TestSessionSetURIAutostart(t *testing.T) {
+	s, f := sessionFixture(t, 0)
+	sessionOK(t, s.Stop(t.Context()))
+	f.read = func(context.Context) (Reading, error) {
+		f.current.State = "PLAYING"
+		return f.current, nil
+	}
+	sessionOK(t, s.Play(t.Context()))
+	if s.Snapshot().State != Playing || !slices.Equal(f.calls, []string{"http://music/a", "play", "stop", "http://music/a"}) {
+		t.Fatal(f.calls, s.Snapshot())
+	}
+}
+
+func TestSessionPreviousConflict(t *testing.T) {
+	for _, want := range []error{ErrStaleCommand, ErrOwnership, ErrReadback} {
+		s, f := sessionFixture(t, 0)
+		sessionOK(t, s.Pause(t.Context()))
+		sessionOK(t, s.Next(t.Context()))
+		cmd := Command{Device: "ST10", Action: "previous", Generation: s.Snapshot().Generation}
+		switch want {
+		case ErrStaleCommand:
+			sampleAt(s, f, 1, Reading{Source: "AUX"})
+		case ErrOwnership:
+			f.current.Source = "AUX"
+		case ErrReadback:
+			f.read = func(context.Context) (Reading, error) { return Reading{}, errors.New("timeout") }
+		}
+		if err := s.Apply(t.Context(), cmd); !errors.Is(err, want) || len(f.calls) != 4 {
+			t.Fatal(want, err, f.calls)
+		}
 	}
 }

@@ -36,3 +36,14 @@ func TestDLNAStatusIdentity(t *testing.T) {
 		t.Fatal("accepted another speaker's playback")
 	}
 }
+
+func TestDLNAStoppedSourceEvidence(t *testing.T) {
+	info := client.AVTransportInfo{Status: "OK", State: "STOPPED"}
+	for _, source := range []string{"UPNP", "AUX", "BLUETOOTH"} {
+		body := strings.NewReader(`<nowPlaying deviceID="A" source="` + source + `"/>`)
+		r, err := playbackReading(info, client.AVPositionInfo{}, body, "A")
+		if err != nil || r.Source != source || r.URI != "" || r.State != "STOPPED" {
+			t.Fatal(r, err)
+		}
+	}
+}

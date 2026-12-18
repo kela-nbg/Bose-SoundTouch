@@ -622,3 +622,13 @@ test('missing or unknown DLNA modes leave the other reported control available',
         assert.equal(shuffle.shuffle.label, 'ShuffleOff');
     }
 });
+
+test('DLNA readbacks cannot substitute a different level for a slider gesture', t => {
+    const volume = volumeHarness(t, target('a', 0));
+    volume.input(5);
+    volume.update(target('a', 10, 2, { Source: 'UPNP' }));
+    volume.commit(40);
+    volume.commit(5);
+    assert.deepEqual(volume.writes, []);
+    assert.equal(volume.state().value, 10);
+});
