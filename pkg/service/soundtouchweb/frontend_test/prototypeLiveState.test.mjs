@@ -420,3 +420,17 @@ test('E06/E13: browsing radio preserves the shared DLNA player and accepts exter
     assert.equal(radio.state().sections[0].items[0].name, 'Local');
     assert.ok(live.calls.every(call => ['devices', 'control%20%231', 'other'].includes(call)));
 });
+
+test('UPNP volume changes stay read-only and stale samples cannot replace newer levels', t => {
+    const live = harness(t);
+    const sample = (revision, level) => status(revision, {
+        nowPlayingRevision: revision, nowPlaying: { Source: 'UPNP', PlayStatus: 'PLAY_STATE' },
+        volume: { ActualVolume: level, TargetVolume: 0 },
+    });
+    live.ws.snapshot(both(sample(1, 0), sample(1, 0)));
+    live.ws.delta(sample(3, 10));
+    live.ws.delta(sample(2, 40));
+    assert.equal(live.controls[0].target.status.volume.ActualVolume, 10);
+    assert.equal(live.controls[1].target.status.volume.ActualVolume, 0);
+    assert.deepEqual(transportActions(live.controls[0].target), {});
+});

@@ -177,8 +177,13 @@ export function createPrototypeVolume({ getTarget, onChange, onReadback, client 
         },
         commit(level) {
             sync();
-            if (!identity || draft === null || !validLevel(level)) return;
+            if (!identity || draft === null) return;
+            const requested = draft;
             draft = null;
+            if (level !== requested) {
+                onChange();
+                return;
+            }
             if (level === (submitted ?? confirmedVolume(getTarget()))) {
                 onChange();
                 return;

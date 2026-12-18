@@ -143,6 +143,12 @@ func (app *WebApp) handleDLNA(w http.ResponseWriter, r *http.Request) {
 	}
 	id := chi.URLParam(r, "id")
 	d, ok := app.GetDevice(id)
+	if ok && d != nil && settingsTargetIdentity(d) == q.Device {
+		if status := d.Status(); status != nil && status.Epoch != q.Epoch {
+			app.sendError(w, "Stale speaker epoch", http.StatusConflict)
+			return
+		}
+	}
 	if !ok || d == nil || d.Client == nil || app.dlnaEligible(id, d, q) != nil {
 		app.sendError(w, "Speaker changed", http.StatusConflict)
 		return
@@ -188,6 +194,13 @@ func (app *WebApp) handleDLNA(w http.ResponseWriter, r *http.Request) {
 		cmd.Folder, cmd.Index = folder, index
 	}
 	verify := func() error {
+		current, ok := app.GetDevice(id)
+		if !ok || current != d || settingsTargetIdentity(d) != q.Device {
+			return dlna.ErrOwnership
+		}
+		if status := d.Status(); status != nil && status.Epoch != q.Epoch {
+			return dlna.ErrOwnership
+		}
 		if app.dlnaEligible(id, d, q) != nil || liveSettingsTargetError(d, q.Device) != nil {
 			return errDLNATarget
 		}
@@ -212,9 +225,22 @@ func (app *WebApp) handleDLNA(w http.ResponseWriter, r *http.Request) {
 	// Once accepted, closing the tab must not interrupt a stop/set/play sequence.
 	writeCtx, finish := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
 	defer finish()
-	if dlnaSession.Apply(writeCtx, cmd) != nil {
-		app.sendError(w, "Playback changed or unavailable", http.StatusConflict)
+	if err := dlnaSession.Apply(writeCtx, cmd); err != nil {
+		app.sendError(w, dlnaConflict(err), http.StatusConflict)
 		return
 	}
 	app.handleDLNAStatus(w, r)
+}
+
+func dlnaConflict(err error) string {
+	switch {
+	case errors.Is(err, dlna.ErrStaleCommand):
+		return "Stale session"
+	case errors.Is(err, dlna.ErrOwnership):
+		return "Playback ownership changed"
+	case errors.Is(err, dlna.ErrReadback):
+		return "Playback could not be verified"
+	default:
+		return "Playback changed or unavailable"
+	}
 }

@@ -64,7 +64,7 @@ func playbackReading(info client.AVTransportInfo, pos client.AVPositionInfo, bod
 		return dlna.Reading{}, err
 	}
 	if len(expected) > 0 && playing.Device != "" && playing.Device != expected[0] {
-		return dlna.Reading{}, errDLNATarget
+		return dlna.Reading{}, dlna.ErrOwnership
 	}
 	position := dlna.ParseHMS(pos.RelTime)
 	if position == 0 && pos.RelTime != "0:00:00" && pos.RelTime != "00:00:00" {
@@ -79,7 +79,7 @@ func playbackReading(info client.AVTransportInfo, pos client.AVPositionInfo, bod
 
 // Session serializes all writes. Only the first explicit selection may
 // switch away from the source observed before the folder was resolved.
-func (b *boseRenderer) beforeWrite(ctx context.Context) error {
+func (b *boseRenderer) beforeWrite(ctx context.Context, replacing bool) error {
 	if err := b.verify(); err != nil {
 		return err
 	}
@@ -90,7 +90,15 @@ func (b *boseRenderer) beforeWrite(ctx context.Context) error {
 	}
 	if b.expectedURI != "" {
 		position, err := b.GetPositionInfo(ctx)
-		if err != nil || position.TrackURI != b.expectedURI {
+		if err != nil {
+			return errDLNATarget
+		}
+		if replacing && position.TrackURI == "" {
+			info, err := b.GetTransportInfo(ctx)
+			if err != nil || info.Status != "OK" || info.State != "STOPPED" {
+				return errDLNATarget
+			}
+		} else if position.TrackURI != b.expectedURI {
 			return errDLNATarget
 		}
 	}
@@ -102,7 +110,7 @@ func (b *boseRenderer) beforeWrite(ctx context.Context) error {
 }
 
 func (b *boseRenderer) SetAVTransportURIContext(ctx context.Context, uri string) error {
-	if err := b.beforeWrite(ctx); err != nil {
+	if err := b.beforeWrite(ctx, true); err != nil {
 		return err
 	}
 	b.expectedURI = uri
@@ -110,26 +118,23 @@ func (b *boseRenderer) SetAVTransportURIContext(ctx context.Context, uri string)
 }
 
 func (b *boseRenderer) AVTransportPlayContext(ctx context.Context) error {
-	if err := b.beforeWrite(ctx); err != nil {
+	if err := b.beforeWrite(ctx, false); err != nil {
 		return err
 	}
 	return b.Client.AVTransportPlayContext(ctx)
 }
 
 func (b *boseRenderer) AVTransportPause(ctx context.Context) error {
-	if err := b.beforeWrite(ctx); err != nil {
+	if err := b.beforeWrite(ctx, false); err != nil {
 		return err
 	}
 	return b.Client.AVTransportPause(ctx)
 }
 
 func (b *boseRenderer) AVTransportStop(ctx context.Context) error {
-	if err := b.beforeWrite(ctx); err != nil {
+	if err := b.beforeWrite(ctx, false); err != nil {
 		return err
 	}
-	if err := b.Client.AVTransportStop(ctx); err != nil {
-		return err
-	}
-	b.expectedURI = ""
-	return nil
+	// Keep the URI guard across Stop, including a failed Stop readback.
+	return b.Client.AVTransportStop(ctx)
 }

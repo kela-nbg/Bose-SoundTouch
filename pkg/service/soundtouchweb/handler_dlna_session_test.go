@@ -130,3 +130,34 @@ func TestDLNAWebBrowseFromRegisteredSpeaker(t *testing.T) {
 		t.Fatal(w.Code, w.Body.String())
 	}
 }
+
+func TestDLNAConflictReasons(t *testing.T) {
+	app := newLibraryTestApp("http://unused.invalid")
+	d, _ := app.GetDevice("lib-device")
+	for _, tc := range []struct {
+		epoch int64
+		want  string
+	}{
+		{d.Status().Epoch + 1, "Stale speaker epoch"},
+		{d.Status().Epoch, "Stale session"},
+	} {
+		body := fmt.Sprintf(`{"action":"previous","device":"AABBCCDDEEFF","epoch":%d,"generation":%d}`,
+			tc.epoch, dlnaSession.Snapshot().Generation+1)
+		r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		app.handleDLNA(w, withChiParams(r, map[string]string{"id": "lib-device"}))
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), tc.want) {
+			t.Fatal(w.Code, w.Body.String())
+		}
+	}
+	for err, want := range map[error]string{
+		dlna.ErrStaleCommand: "Stale session",
+		dlna.ErrReadback:     "Playback could not be verified",
+		dlna.ErrOwnership:    "Playback ownership changed",
+	} {
+		if dlnaConflict(err) != want {
+			t.Fatal(err)
+		}
+	}
+}
