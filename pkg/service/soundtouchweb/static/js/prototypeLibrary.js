@@ -329,7 +329,9 @@ export function createDLNAController(api, onChange) {
     }
     async function run(target, command) {
         if (disposed || busy || !snapshot || command.generation !== snapshot.generation ||
-            (command.action !== 'select' && target.hardwareId !== snapshot.device)) return false;
+            (command.action !== 'select' && (target.hardwareId !== snapshot.device ||
+                (snapshot.epoch != null && target.status?.epoch !== snapshot.epoch) ||
+                (snapshot.state === 'error' && command.action !== 'stop')))) return false;
         busy = true;
         message = '';
         onChange();
@@ -344,11 +346,12 @@ export function createDLNAController(api, onChange) {
             if (!disposed) onChange();
         }
     }
-    return { refresh, run, state: () => snapshot, busy: () => busy, message: () => message,
+    return { refresh, run, state: () => snapshot, busy: () => busy, message: () => message || (snapshot?.state === 'error' ? 'Wiedergabe nicht bestätigt.' : ''),
         dispose: () => { disposed = true; } };
 }
 
 export function dlnaActions(view) {
+    if (view.state === 'error') return { stop: { action: 'stop' } };
     return {
         previous: { action: 'previous' }, next: { action: 'next' }, stop: { action: 'stop' },
         toggle: { action: view.state === 'playing' ? 'pause' : 'play' },

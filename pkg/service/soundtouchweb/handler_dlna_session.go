@@ -42,7 +42,7 @@ func dlnaTrack(item *dlna.Item) map[string]any {
 func (app *WebApp) handleDLNAStatus(w http.ResponseWriter, _ *http.Request) {
 	v := dlnaSession.Snapshot()
 	data := map[string]any{
-		"generation": v.Generation, "device": v.Device, "state": v.State,
+		"epoch": v.Epoch, "generation": v.Generation, "device": v.Device, "state": v.State,
 		"shuffle": v.Shuffle, "repeat": v.Repeat, "index": v.Index, "count": len(v.Tracks),
 	}
 	if v.Index >= 0 {
@@ -162,13 +162,13 @@ func (app *WebApp) handleDLNA(w http.ResponseWriter, r *http.Request) {
 	var initialSource string
 	if q.Action == "select" {
 		now, err := d.Client.GetNowPlaying()
-		if err != nil || now == nil || now.Source == "" || (now.DeviceID != "" && now.DeviceID != q.Device) {
+		if err != nil || now == nil || now.Source == "" || now.DeviceID != q.Device {
 			app.sendError(w, "Unknown speaker source", http.StatusConflict)
 			return
 		}
 		initialSource = now.Source
 	}
-	cmd := dlna.Command{Device: q.Device, Action: q.Action}
+	cmd := dlna.Command{Device: q.Device, Epoch: q.Epoch, Action: q.Action}
 	if q.Action == "browse" || q.Action == "select" {
 		if q.Parent == "" {
 			q.Parent = "0"

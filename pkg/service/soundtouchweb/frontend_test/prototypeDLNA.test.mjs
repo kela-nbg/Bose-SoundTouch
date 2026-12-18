@@ -139,3 +139,32 @@ test('paused Next and Previous follow the stopped selection across late polls', 
     assert.equal(controller.state().state, 'stopped');
     assert.deepEqual(calls, [{ action: 'next', generation: 4 }, { action: 'previous', generation: 5 }]);
 });
+
+test('DLNA invalid source follows confirmed session, epoch and interrupted readbacks', async () => {
+    let view = { generation: 7, device: 'A', epoch: 1, state: 'playing', index: 2, count: 4 };
+    const calls = [];
+    const controller = createDLNAController({
+        dlnaStatus: async () => ok(view),
+        dlnaCommand: async (_, command) => {
+            calls.push(command);
+            return ok({ ...view, state: 'paused', generation: 8 });
+        },
+    }, () => {});
+    const speaker = { ...target, status: { ...target.status, source: 'INVALID_SOURCE' } };
+    await controller.refresh();
+    const pause = { ...dlnaActions(controller.state()).toggle, generation: 7 };
+    assert.equal(await controller.run({ ...speaker, status: { epoch: 2 } }, pause), false);
+    await Promise.all([controller.run(speaker, pause), controller.run(speaker, pause)]);
+    await controller.refresh();
+    assert.equal(controller.state().state, 'paused');
+    view = { ...view, generation: 9, state: 'error' };
+    await controller.refresh();
+    assert.match(controller.message(), /nicht bestätigt/);
+    assert.deepEqual(dlnaActions(controller.state()), { stop: { action: 'stop' } });
+    assert.equal(controller.state().index, 2);
+    assert.equal(await controller.run(speaker, { action: 'play', generation: 9 }), false);
+    view = { generation: 10, device: '', epoch: 0, state: 'stopped' };
+    await controller.refresh();
+    assert.equal(await controller.run(speaker, { action: 'next', generation: 10 }), false);
+    assert.deepEqual(calls, [{ action: 'pause', generation: 7 }]);
+});

@@ -37,6 +37,12 @@ type Reading struct {
 	Position, Duration         int // seconds, negative for unknown
 }
 
+// ForeignSource is independent of transport status. Bose can report an
+// unavailable source while AVTransport is still playing the selected URI.
+func (r Reading) ForeignSource() bool {
+	return r.Source != "" && r.Source != "UPNP" && r.Source != "INVALID_SOURCE"
+}
+
 type Renderer interface {
 	SetAVTransportURIContext(context.Context, string) error
 	AVTransportPlayContext(context.Context) error
@@ -46,6 +52,7 @@ type Renderer interface {
 }
 
 type Playback struct {
+	Epoch      int64
 	Device     string
 	Tracks     []Item
 	Index      int
@@ -68,6 +75,7 @@ type Session struct {
 	timer    *time.Timer
 	cancel   context.CancelFunc
 	evidence progress
+	previous Reading // last confirmed transport sample in this generation
 	lastURI  string // retain source evidence across Stop and paused navigation
 	random   *rand.Rand
 	manual   bool // deterministic polling in package tests
@@ -105,6 +113,7 @@ func (s *Session) invalidate() {
 		s.cancel = nil
 	}
 	s.evidence = progress{}
+	s.previous = Reading{}
 }
 
 func (s *Session) fail(err error) error {
@@ -115,9 +124,6 @@ func (s *Session) fail(err error) error {
 	s.invalidate()
 	s.view.State = Failed
 	s.view.LastError = err.Error()
-	if s.lastURI != "" {
-		s.schedule()
-	}
 	return err
 }
 
@@ -196,6 +202,17 @@ func (s *Session) modes(repeat RepeatMode, shuffle bool) error {
 func (s *Session) Play(ctx context.Context) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.view.State == Stopped && s.lastURI != "" {
+		check, cancel := context.WithTimeout(ctx, budget)
+		defer cancel()
+		r, err := s.observe(check)
+		if err != nil {
+			return err
+		}
+		if r.State != "STOPPED" {
+			return s.fail(ErrOwnership)
+		}
+	}
 	return s.play(ctx)
 }
 
@@ -210,23 +227,32 @@ func (s *Session) play(ctx context.Context) error {
 }
 
 func (s *Session) start(ctx context.Context, resume bool) error {
+	prior, oldURI := s.previous, s.lastURI
 	s.invalidate()
 	ctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	if !resume {
 		s.owned = true
 		s.lastURI = s.view.Tracks[s.view.Index].StreamURL
-		if err := s.target.SetAVTransportURIContext(ctx, s.lastURI); err != nil {
+		var err error
+		if guarded, ok := s.target.(interface {
+			SetSessionURI(context.Context, string, Reading) error
+		}); ok {
+			err = guarded.SetSessionURI(ctx, s.lastURI, prior)
+		} else {
+			err = s.target.SetAVTransportURIContext(ctx, s.lastURI)
+		}
+		if err != nil {
 			return s.fail(err)
 		}
 	}
 	// Some renderers start on SetURI. Never send a redundant Play.
-	r, err := s.observe(ctx)
+	r, err := readStable(ctx, s.target, s.lastURI, Reading{}, readPhase{loading: true, oldURI: oldURI})
 	if err != nil {
-		return err
+		return s.fail(err)
 	}
-	if r.URI == "" {
-		return s.fail(ErrReadback)
+	if err := s.checkOwner(r); err != nil {
+		return err
 	}
 	if r.State != "PLAYING" {
 		if (resume && r.State != "PAUSED_PLAYBACK") || (!resume && r.State != "STOPPED" && r.State != "PAUSED_PLAYBACK") {
@@ -340,6 +366,13 @@ func (s *Session) Previous(ctx context.Context) error {
 func (s *Session) move(ctx context.Context, delta int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.view.State == Playing {
+		check, cancel := context.WithTimeout(ctx, budget)
+		defer cancel()
+		if err := s.confirm(check, "PLAYING"); err != nil {
+			return err
+		}
+	}
 	return s.moveLocked(ctx, delta)
 }
 
@@ -399,58 +432,120 @@ func (s *Session) schedule() {
 	}
 }
 
-func (s *Session) observe(ctx context.Context) (Reading, error) {
-	r, err := s.target.ReadPlayback(ctx)
-	if errors.Is(err, ErrOwnership) {
-		s.release()
-		return Reading{}, ErrOwnership
+type readPhase struct {
+	want         string
+	loading      bool
+	oldURI       string
+	allowCleared bool
+}
+
+// readStable never writes. Bose samples transport, position and source
+// separately. A missing source or placeholder is not evidence of takeover.
+func readStable(ctx context.Context, target Renderer, uri string, previous Reading, phase readPhase) (Reading, error) {
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return Reading{}, ErrReadback
+			case <-time.After(600 * time.Millisecond):
+			}
+		}
+		r, err := target.ReadPlayback(ctx)
+		if errors.Is(err, ErrOwnership) {
+			return Reading{}, ErrOwnership
+		}
+		if err != nil || ctx.Err() != nil {
+			return Reading{}, ErrReadback
+		}
+		if r.ForeignSource() {
+			return Reading{}, ErrOwnership
+		}
+		if r.Status == "" || r.Source == "" {
+			previous = Reading{}
+			continue
+		}
+		if r.Status != "OK" {
+			return Reading{}, ErrReadback
+		}
+		if phase.loading && r.URI != uri && (r.URI == "" || r.URI == phase.oldURI) {
+			previous = Reading{}
+			continue
+		}
+		if r.URI != uri && (strings.HasPrefix(r.URI, "http://") || strings.HasPrefix(r.URI, "https://")) {
+			return Reading{}, ErrOwnership
+		}
+		if phase.want != "" && r.State != phase.want {
+			previous = Reading{}
+			continue
+		}
+		match := uri != "" && r.URI == uri
+		switch r.State {
+		case "PLAYING":
+			if match && r.Source == "UPNP" {
+				return r, nil
+			}
+			// A stale AVTransport snapshot can survive a source change.
+			// Require actual progress when Bose cannot identify its source.
+			if match && r.Source == "INVALID_SOURCE" && previous.URI == uri &&
+				(previous.Source == "UPNP" || previous.Source == "INVALID_SOURCE") &&
+				previous.State == "PLAYING" && previous.Position >= 0 &&
+				r.Position > previous.Position && r.Position-previous.Position <= 5 &&
+				(r.Duration <= 0 || r.Position <= r.Duration) {
+				return r, nil
+			}
+		case "STOPPED", "PAUSED_PLAYBACK":
+			if r.Source == "UPNP" && (match || (r.State == "STOPPED" && r.URI == "")) {
+				return r, nil
+			}
+			if r.Source == "INVALID_SOURCE" && previous == r &&
+				(match || (r.State == "STOPPED" && r.URI == "" && phase.allowCleared)) {
+				return r, nil
+			}
+		}
+		previous = r
 	}
-	if err != nil || ctx.Err() != nil {
-		return Reading{}, s.fail(ErrReadback)
+	return Reading{}, ErrReadback
+}
+
+func (s *Session) observe(ctx context.Context) (Reading, error) {
+	r, err := readStable(ctx, s.target, s.lastURI, s.previous, readPhase{})
+	if err != nil {
+		return Reading{}, s.fail(err)
 	}
 	return r, s.checkOwner(r)
 }
 
 func (s *Session) confirm(ctx context.Context, state string) error {
-	r, err := s.observe(ctx)
+	r, err := readStable(ctx, s.target, s.lastURI, s.previous, readPhase{want: state, allowCleared: state == "STOPPED"})
 	if err != nil {
-		return err
+		return s.fail(err)
 	}
-	if r.State != state {
-		return s.fail(ErrReadback)
-	}
-	return nil
+	return s.checkOwner(r)
 }
 
 func (s *Session) checkOwner(r Reading) error {
-	if r.Source == "" {
-		return s.fail(ErrReadback)
+	// A stopped selection is local. Playback restarting independently
+	// with even the same URI does not belong to this session.
+	if !s.owned && r.State != "STOPPED" {
+		return s.fail(ErrOwnership)
 	}
-	// A stopped selection is local. Its index can differ from the last
-	// loaded URI, and Stop may clear that URI entirely.
-	if r.Source != "UPNP" || (r.URI != "" && r.URI != s.lastURI) ||
-		(!s.owned && (r.State == "PLAYING" || r.State == "PAUSED_PLAYBACK")) {
-		s.release()
-		return ErrOwnership
-	}
-	if r.Status != "OK" || (r.State != "STOPPED" && (r.URI == "" || !s.owned)) {
-		return s.fail(ErrReadback)
-	}
+	s.previous = r
 	return nil
 }
 
 func (s *Session) poll(generation uint64, now func() time.Time) {
 	s.mu.Lock()
-	if generation != s.view.Generation || s.lastURI == "" || s.cancel != nil {
+	if generation != s.view.Generation || s.view.State == Failed || s.lastURI == "" || s.cancel != nil {
 		s.mu.Unlock()
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	s.cancel = cancel
-	target := s.target
+	target, uri, previous := s.target, s.lastURI, s.previous
+	phase := readPhase{allowCleared: s.view.State == Stopped}
 	s.mu.Unlock()
 
-	r, err := target.ReadPlayback(ctx)
+	r, err := readStable(ctx, target, uri, previous, phase)
 	if err == nil {
 		err = ctx.Err()
 	}
@@ -466,10 +561,6 @@ func (s *Session) poll(generation uint64, now func() time.Time) {
 		return
 	}
 	if err != nil {
-		if !s.owned || s.view.State == Failed {
-			s.schedule()
-			return
-		}
 		s.fail(err)
 		return
 	}
@@ -491,6 +582,11 @@ func (s *Session) poll(generation uint64, now func() time.Time) {
 	}
 	if s.view.State != Playing {
 		s.schedule()
+		return
+	}
+	// A restarted clock between end observations is not a continuation.
+	if !s.evidence.confirm.IsZero() && r.State == "PLAYING" {
+		s.fail(ErrReadback)
 		return
 	}
 	switch {
@@ -569,6 +665,7 @@ func (p *progress) ended(r Reading, now time.Time) bool {
 // Command is checked and applied under the same lock as automatic transitions.
 // Folder and Target are supplied exclusively by the server.
 type Command struct {
+	Epoch      int64
 	Generation uint64
 	Device     string
 	Action     string
@@ -585,6 +682,12 @@ func (s *Session) Apply(ctx context.Context, c Command) error {
 	}
 	if c.Device == "" || (c.Action != "select" && c.Device != s.view.Device) {
 		return ErrOwnership
+	}
+	if s.view.State == Failed && c.Action != "stop" && c.Action != "select" {
+		return ErrReadback
+	}
+	if c.Action != "select" && c.Epoch != s.view.Epoch {
+		return ErrStaleCommand
 	}
 	if s.lastURI != "" && (s.owned || c.Action != "select") {
 		check, cancel := context.WithTimeout(ctx, budget)
@@ -615,6 +718,7 @@ func (s *Session) Apply(ctx context.Context, c Command) error {
 		if err := s.selectFolder(ctx, c.Device, c.Target, c.Folder, c.Index); err != nil {
 			return err
 		}
+		s.view.Epoch = c.Epoch
 		return s.play(ctx)
 	case "play":
 		return s.play(ctx)

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -543,7 +544,11 @@ func TestSessionSetURIAutostart(t *testing.T) {
 	s, f := sessionFixture(t, 0)
 	sessionOK(t, s.Stop(t.Context()))
 	f.read = func(context.Context) (Reading, error) {
-		f.current.State = "PLAYING"
+		// Preflight still sees the stopped selection.
+		f.read = func(context.Context) (Reading, error) {
+			f.current.State = "PLAYING"
+			return f.current, nil
+		}
 		return f.current, nil
 	}
 	sessionOK(t, s.Play(t.Context()))
@@ -707,4 +712,145 @@ func TestSessionCatalogEndGuards(t *testing.T) {
 			t.Fatal(s.view, f.calls)
 		}
 	}
+}
+
+func TestSessionInvalidSourceProgressAndEnd(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, mode := range []RepeatMode{RepeatOff, RepeatAll, RepeatOne} {
+			s, f := sessionFixture(t, 3)
+			sessionOK(t, s.Modes(mode, true))
+			gen := s.view.Generation
+			for _, sec := range []int{7, 8, 9, 10, 11} {
+				r := playbackSample(s, sec)
+				if sec > 7 {
+					r.Source = "INVALID_SOURCE"
+				}
+				f.current = r
+				sampleAt(s, f, sec, r)
+				if sec < 11 && (s.view.Generation != gen || s.view.State != Playing || len(f.calls) != 2) {
+					t.Fatal(sec, s.view, f.calls)
+				}
+			}
+			s.poll(gen, time.Now)
+			want := s.order[1]
+			if mode == RepeatOne {
+				want = 3
+			}
+			if s.view.Index != want || len(f.calls) != 4 || f.calls[2] != s.view.Tracks[want].StreamURL {
+				t.Fatal(mode, s.view, f.calls)
+			}
+		}
+	})
+}
+
+func TestSessionInvalidSourceBounded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, uri := range []string{"", "NOT_IMPLEMENTED", "http://music/b"} {
+			s, f := sessionFixture(t, 1)
+			f.current = Reading{"INVALID_SOURCE", uri, "PLAYING", "OK", 0, 10}
+			reads := 0
+			var stalled func(context.Context) (Reading, error)
+			stalled = func(context.Context) (Reading, error) {
+				reads++
+				f.read = stalled
+				return f.current, nil
+			}
+			f.read = stalled
+			s.poll(s.view.Generation, time.Now)
+			s.poll(s.view.Generation, time.Now)
+			if reads != 3 || s.view.State != Failed || s.view.Index != 1 || len(s.view.Tracks) != 4 || len(f.calls) != 2 {
+				t.Fatal(reads, s.view, f.calls)
+			}
+		}
+	})
+}
+
+func TestSessionInvalidSourceRecoveryAndFences(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, f := sessionFixture(t, 0)
+		gen := s.view.Generation
+		f.current = Reading{"INVALID_SOURCE", s.lastURI, "PLAYING", "OK", 3, 10}
+		f.read = func(context.Context) (Reading, error) {
+			f.read = func(context.Context) (Reading, error) {
+				r := f.current
+				r.Position = 2
+				return r, nil
+			}
+			return Reading{"INVALID_SOURCE", "NOT_IMPLEMENTED", "TRANSITIONING", "OK", -1, -1}, nil
+		}
+		s.poll(gen, time.Now)
+		if s.view.State != Playing || s.view.Generation != gen || len(f.calls) != 2 {
+			t.Fatal(s.view, f.calls)
+		}
+		cmd := Command{Device: "ST10", Epoch: 1, Generation: gen, Action: "next"}
+		if !errors.Is(s.Apply(t.Context(), cmd), ErrStaleCommand) {
+			t.Fatal("accepted a different device epoch")
+		}
+		f.current.Source = "AUX"
+		s.poll(gen, time.Now)
+		if s.view.Device != "" || len(f.calls) != 2 {
+			t.Fatal(s.view, f.calls)
+		}
+	})
+}
+
+func TestSessionInvalidSourceManualCommands(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, action := range []string{"pause", "stop"} {
+			s, f := sessionFixture(t, 0)
+			f.current.Source = "INVALID_SOURCE"
+			f.current.Position = 1
+			var advancing func(context.Context) (Reading, error)
+			advancing = func(context.Context) (Reading, error) {
+				if f.current.State == "PLAYING" {
+					f.current.Position++
+					f.read = advancing
+				}
+				return f.current, nil
+			}
+			f.read = advancing
+			cmd := Command{Device: "ST10", Action: action, Generation: s.view.Generation}
+			sessionOK(t, s.Apply(t.Context(), cmd))
+			if !errors.Is(s.Apply(t.Context(), cmd), ErrStaleCommand) {
+				t.Fatal("duplicate command accepted")
+			}
+			s.poll(cmd.Generation, time.Now)
+			s.poll(s.view.Generation, time.Now)
+			want := Paused
+			if action == "stop" {
+				want = Stopped
+			}
+			if s.view.State != want || !slices.Equal(f.calls, []string{"http://music/a", "play", action}) {
+				t.Fatal(action, s.view, f.calls)
+			}
+		}
+	})
+}
+
+func TestSessionDelayedSetURIInvalidSourceAutostart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, f := sessionFixture(t, 0)
+		old := f.current
+		// The first read checks ownership before Next. The renderer then
+		// returns the old URI once before exposing the new running clock.
+		f.read = func(context.Context) (Reading, error) {
+			f.read = func(context.Context) (Reading, error) {
+				f.current.Source = "INVALID_SOURCE"
+				f.current.State = "PLAYING"
+				f.current.Position = 2
+				f.read = func(context.Context) (Reading, error) {
+					first := f.current
+					first.Position = 1
+					return first, nil
+				}
+				return old, nil
+			}
+			return old, nil
+		}
+		sessionOK(t, s.Next(t.Context()))
+		if s.view.State != Playing || s.view.Index != 1 ||
+			!slices.Equal(f.calls, []string{"http://music/a", "play", "http://music/b"}) {
+			t.Fatal(s.view, f.calls)
+		}
+	})
 }
