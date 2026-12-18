@@ -125,7 +125,8 @@ var errAlreadyPlaying = errors.New("renderer started before Play")
 // or transport between that observation and the actual SOAP write.
 func guardTransport(r dlna.Reading, uri, action string) error {
 	if r.ForeignSource() {
-		return dlna.ErrOwnership
+		// A single last-moment mismatch vetoes the write without proving takeover.
+		return dlna.ErrReadback
 	}
 	if uri == "" || r.Status != "OK" || r.Source == "" {
 		return dlna.ErrReadback

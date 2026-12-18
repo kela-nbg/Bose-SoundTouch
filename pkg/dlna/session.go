@@ -442,6 +442,8 @@ type readPhase struct {
 // readStable never writes. Bose samples transport, position and source
 // separately. A missing source or placeholder is not evidence of takeover.
 func readStable(ctx context.Context, target Renderer, uri string, previous Reading, phase readPhase) (Reading, error) {
+	var foreign string
+	confirmLocal := false
 	for attempt := 0; attempt < 3; attempt++ {
 		if attempt > 0 {
 			select {
@@ -457,8 +459,20 @@ func readStable(ctx context.Context, target Renderer, uri string, previous Readi
 		if err != nil || ctx.Err() != nil {
 			return Reading{}, ErrReadback
 		}
+		// A source switch can leave AVTransport reporting the old URI.
+		// Require consecutive source samples before relinquishing control.
 		if r.ForeignSource() {
-			return Reading{}, ErrOwnership
+			if foreign == r.Source {
+				return Reading{}, ErrOwnership
+			}
+			foreign, confirmLocal = r.Source, true
+			previous = Reading{}
+			continue
+		}
+		foreign = ""
+		if strings.EqualFold(r.URI, "http://invalidHost.com/invalidUri.mp3") {
+			previous = Reading{}
+			continue
 		}
 		if r.Status == "" || r.Source == "" {
 			previous = Reading{}
@@ -479,6 +493,13 @@ func readStable(ctx context.Context, target Renderer, uri string, previous Readi
 			continue
 		}
 		match := uri != "" && r.URI == uri
+		// After conflicting source evidence, one local snapshot can
+		// also be stale. INVALID_SOURCE already requires a pair below.
+		if confirmLocal && r.Source == "UPNP" &&
+			(previous.Source != "UPNP" || previous.URI != r.URI || previous.State != r.State) {
+			previous = r
+			continue
+		}
 		switch r.State {
 		case "PLAYING":
 			if match && r.Source == "UPNP" {

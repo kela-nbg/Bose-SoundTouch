@@ -108,6 +108,10 @@ func playbackSample(s *Session, second int) Reading {
 }
 
 func sampleAt(s *Session, f *testRenderer, second int, r Reading) {
+	if r.ForeignSource() {
+		// Takeover fixtures keep the source stable across confirmation reads.
+		f.current = r
+	}
 	f.read = func(context.Context) (Reading, error) { return r, nil }
 	s.poll(s.Snapshot().Generation, func() time.Time { return time.Unix(int64(second), 0) })
 }
@@ -371,7 +375,7 @@ func TestSessionSourceChangedWhilePaused(t *testing.T) {
 	r := playbackSample(s, 1)
 	r.Source = "AUX"
 	r.State = "PAUSED_PLAYBACK"
-	f.read = func(context.Context) (Reading, error) { return r, nil }
+	f.current = r
 	if s.Play(t.Context()) == nil || s.Snapshot().Device != "" || len(f.calls) != 3 {
 		t.Fatal("resumed foreign source", f.calls)
 	}
@@ -745,7 +749,7 @@ func TestSessionInvalidSourceProgressAndEnd(t *testing.T) {
 
 func TestSessionInvalidSourceBounded(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		for _, uri := range []string{"", "NOT_IMPLEMENTED", "http://music/b"} {
+		for _, uri := range []string{"", "NOT_IMPLEMENTED", "http://invalidHost.com/invalidUri.mp3", "http://music/b"} {
 			s, f := sessionFixture(t, 1)
 			f.current = Reading{"INVALID_SOURCE", uri, "PLAYING", "OK", 0, 10}
 			reads := 0
@@ -851,6 +855,55 @@ func TestSessionDelayedSetURIInvalidSourceAutostart(t *testing.T) {
 		if s.view.State != Playing || s.view.Index != 1 ||
 			!slices.Equal(f.calls, []string{"http://music/a", "play", "http://music/b"}) {
 			t.Fatal(s.view, f.calls)
+		}
+	})
+}
+
+func TestSessionSourceRaceBeforePause(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		for _, tc := range []struct {
+			sources []string
+			want    error
+		}{
+			{[]string{"AUX", "UPNP", "UPNP"}, nil},
+			{[]string{"AUX", "UPNP", "AUX"}, ErrReadback},
+			{[]string{"AUX", "AUX"}, ErrOwnership},
+			{[]string{"INVALID_SOURCE", "INVALID_SOURCE", "INVALID_SOURCE"}, ErrReadback},
+		} {
+			s, f := sessionFixture(t, 1)
+			reads := 0
+			var read func(context.Context) (Reading, error)
+			read = func(context.Context) (Reading, error) {
+				if len(f.calls) != 2 {
+					t.Fatal("write during stabilization", tc.sources, f.calls)
+				}
+				r := f.current
+				r.Source = tc.sources[reads]
+				if r.Source == "INVALID_SOURCE" {
+					r.URI = "http://invalidHost.com/invalidUri.mp3"
+				}
+				reads++
+				if reads < len(tc.sources) {
+					f.read = read
+				}
+				return r, nil
+			}
+			f.read = read
+			cmd := Command{Device: "ST10", Action: "pause", Generation: s.view.Generation}
+			err := s.Apply(t.Context(), cmd)
+			if !errors.Is(err, tc.want) || reads != len(tc.sources) {
+				t.Fatal(tc.sources, reads, err)
+			}
+			if tc.want == nil {
+				if s.view.State != Paused || len(f.calls) != 3 || f.calls[2] != "pause" {
+					t.Fatal(s.view, f.calls)
+				}
+				continue
+			}
+			if len(f.calls) != 2 || (tc.want == ErrOwnership && s.view.Device != "") ||
+				(tc.want == ErrReadback && (s.view.State != Failed || s.view.Index != 1 || len(s.view.Tracks) != 4)) {
+				t.Fatal(tc.sources, s.view, f.calls)
+			}
 		}
 	})
 }

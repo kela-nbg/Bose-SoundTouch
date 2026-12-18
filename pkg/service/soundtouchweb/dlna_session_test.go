@@ -75,6 +75,7 @@ func TestDLNAInvalidSourceWriteGuard(t *testing.T) {
 	}
 	for _, change := range []func(*dlna.Reading){
 		func(r *dlna.Reading) { r.URI = "NOT_IMPLEMENTED" },
+		func(r *dlna.Reading) { r.URI = "http://invalidHost.com/invalidUri.mp3" },
 		func(r *dlna.Reading) { r.Source = "AUX" },
 		func(r *dlna.Reading) { r.Status = "ERROR_OCCURRED" },
 		func(r *dlna.Reading) { r.State = "TRANSITIONING" },
@@ -82,7 +83,7 @@ func TestDLNAInvalidSourceWriteGuard(t *testing.T) {
 		mixed := r
 		change(&mixed)
 		for _, action := range []string{"pause", "stop", "set", "play"} {
-			if guardTransport(mixed, uri, action) == nil {
+			if guardTransport(mixed, uri, action) != dlna.ErrReadback {
 				t.Fatal(action, mixed)
 			}
 		}

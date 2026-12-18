@@ -162,6 +162,11 @@ test('DLNA invalid source follows confirmed session, epoch and interrupted readb
     assert.match(controller.message(), /nicht bestätigt/);
     assert.deepEqual(dlnaActions(controller.state()), { stop: { action: 'stop' } });
     assert.equal(controller.state().index, 2);
+    assert.equal(controller.state().count, 4);
+    const mixed = { ...speaker, status: { ...speaker.status, source: 'AUX' } };
+    for (const action of ['play', 'pause', 'next', 'previous']) {
+        assert.equal(await controller.run(mixed, { action, generation: 9 }), false);
+    }
     assert.equal(await controller.run(speaker, { action: 'play', generation: 9 }), false);
     view = { generation: 10, device: '', epoch: 0, state: 'stopped' };
     await controller.refresh();
