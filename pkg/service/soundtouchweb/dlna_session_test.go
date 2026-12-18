@@ -63,3 +63,32 @@ func TestDLNABoseStoppedClocks(t *testing.T) {
 		}
 	}
 }
+
+func TestDLNAInvalidSourceWriteGuard(t *testing.T) {
+	const uri = "http://music/a"
+	info := client.AVTransportInfo{Status: "OK", State: "PLAYING"}
+	pos := client.AVPositionInfo{TrackURI: uri, RelTime: "0:00:12"}
+	r, err := playbackReading(info, pos, strings.NewReader(`<nowPlaying deviceID="A" source="INVALID_SOURCE"/>`), "A")
+	if err != nil || r.Source != "INVALID_SOURCE" || r.Position != 12 ||
+		guardTransport(r, uri, "pause") != nil || guardTransport(r, uri, "play") == nil {
+		t.Fatal(r, err)
+	}
+	for _, change := range []func(*dlna.Reading){
+		func(r *dlna.Reading) { r.URI = "NOT_IMPLEMENTED" },
+		func(r *dlna.Reading) { r.URI = "http://invalidHost.com/invalidUri.mp3" },
+		func(r *dlna.Reading) { r.Source = "AUX" },
+		func(r *dlna.Reading) { r.Status = "ERROR_OCCURRED" },
+		func(r *dlna.Reading) { r.State = "TRANSITIONING" },
+	} {
+		mixed := r
+		change(&mixed)
+		for _, action := range []string{"pause", "stop", "set", "play"} {
+			if guardTransport(mixed, uri, action) != dlna.ErrReadback {
+				t.Fatal(action, mixed)
+			}
+		}
+	}
+	if _, err := playbackReading(info, pos, strings.NewReader(`<nowPlaying source="INVALID_SOURCE"/>`), "A"); err != dlna.ErrReadback {
+		t.Fatal("missing device identity", err)
+	}
+}
