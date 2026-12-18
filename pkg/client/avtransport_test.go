@@ -252,3 +252,28 @@ func TestAVTransportClearedURI(t *testing.T) {
 		}
 	}
 }
+
+func TestAVTransportContradictoryEvidence(t *testing.T) {
+	for _, tc := range []struct{ action, payload string }{
+		{"GetPositionInfo", "<TrackURI/><RelTime>0:00:00</RelTime><RelTime>0:00:10</RelTime>"},
+		{"GetPositionInfo", "<TrackURI/><TrackDuration>0:00:11</TrackDuration><TrackDuration>0:00:10</TrackDuration>"},
+		{"GetTransportInfo", "<CurrentTransportState>PLAYING</CurrentTransportState><CurrentTransportState>STOPPED</CurrentTransportState><CurrentTransportStatus>OK</CurrentTransportStatus>"},
+		{"GetTransportInfo", "<CurrentTransportState>STOPPED</CurrentTransportState><CurrentTransportStatus>ERROR_OCCURRED</CurrentTransportStatus><CurrentTransportStatus>OK</CurrentTransportStatus>"},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.WriteString(w, avReply(tc.action, tc.payload))
+		}))
+		c := NewClientFromHost("192.0.2.10")
+		c.avTransportURLOverride = server.URL
+		var err error
+		if tc.action == "GetPositionInfo" {
+			_, err = c.GetPositionInfo(t.Context())
+		} else {
+			_, err = c.GetTransportInfo(t.Context())
+		}
+		server.Close()
+		if err == nil {
+			t.Fatal("accepted contradictory evidence", tc.payload)
+		}
+	}
+}

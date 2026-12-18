@@ -105,12 +105,19 @@ type AVPositionInfo struct {
 }
 
 func (c *Client) GetTransportInfo(ctx context.Context) (AVTransportInfo, error) {
-	var info AVTransportInfo
-	err := c.soapAVTransport(ctx, "GetTransportInfo", "", &info)
-	if err == nil && (strings.TrimSpace(info.State) == "" || strings.TrimSpace(info.Status) == "") {
-		err = fmt.Errorf("incomplete GetTransportInfo response")
+	var reply struct {
+		State  []string `xml:"CurrentTransportState"`
+		Status []string `xml:"CurrentTransportStatus"`
+		Speed  string   `xml:"CurrentSpeed"`
 	}
-	return info, err
+	if err := c.soapAVTransport(ctx, "GetTransportInfo", "", &reply); err != nil {
+		return AVTransportInfo{}, err
+	}
+	if len(reply.State) != 1 || len(reply.Status) != 1 ||
+		strings.TrimSpace(reply.State[0]) == "" || strings.TrimSpace(reply.Status[0]) == "" {
+		return AVTransportInfo{}, fmt.Errorf("incomplete or ambiguous GetTransportInfo response")
+	}
+	return AVTransportInfo{State: reply.State[0], Status: reply.Status[0], Speed: reply.Speed}, nil
 }
 
 func (c *Client) GetPositionInfo(ctx context.Context) (AVPositionInfo, error) {
@@ -118,13 +125,24 @@ func (c *Client) GetPositionInfo(ctx context.Context) (AVPositionInfo, error) {
 	// cannot establish that the renderer cleared the previous selection.
 	var reply struct {
 		AVPositionInfo
-		TrackURI []string
+		TrackURI      []string
+		TrackDuration []string
+		RelTime       []string
 	}
 	if err := c.soapAVTransport(ctx, "GetPositionInfo", "", &reply); err != nil {
 		return AVPositionInfo{}, err
 	}
 	if len(reply.TrackURI) != 1 {
 		return AVPositionInfo{}, fmt.Errorf("expected one GetPositionInfo TrackURI")
+	}
+	if len(reply.TrackDuration) > 1 || len(reply.RelTime) > 1 {
+		return AVPositionInfo{}, fmt.Errorf("ambiguous GetPositionInfo clocks")
+	}
+	if len(reply.TrackDuration) == 1 {
+		reply.AVPositionInfo.TrackDuration = reply.TrackDuration[0]
+	}
+	if len(reply.RelTime) == 1 {
+		reply.AVPositionInfo.RelTime = reply.RelTime[0]
 	}
 	reply.AVPositionInfo.TrackURI = reply.TrackURI[0]
 	return reply.AVPositionInfo, nil
