@@ -469,11 +469,27 @@ func PresetsToXML(ds *datastore.DataStore, account, deviceID string) ([]byte, er
 	return append([]byte(constants.XMLHeader+"\n"), data...), nil
 }
 
+// Numeric source IDs can be reused on another speaker. A stored-music
+// preset with an explicit server account must still resolve to that server.
+func presetSourceIDMatches(s models.ConfiguredSource, p models.ServicePreset) bool {
+	sourceType := s.SourceKeyType
+	if sourceType == "" {
+		sourceType = s.SourceKey.Type
+	}
+
+	if s.ID != p.SourceID || !sourceTypeCompatible(p.Source, sourceType) {
+		return false
+	}
+
+	return p.Source != constants.ProviderStoredMusic || !strings.HasSuffix(p.SourceAccount, "/0") ||
+		(sourceType == p.Source && sourceAccountMatchesClaim(s, p.Source, p.SourceAccount))
+}
+
 func findMatchingSourceForPreset(sources []models.ConfiguredSource, p models.ServicePreset) *models.ConfiguredSource {
 	// First try exact ID match
 	if p.SourceID != "" {
 		for j := range sources {
-			if sources[j].ID == p.SourceID {
+			if presetSourceIDMatches(sources[j], p) {
 				return &sources[j]
 			}
 		}
@@ -1006,7 +1022,7 @@ func mapPresetsToFullResponse(presets []models.ServicePreset, sources []models.C
 		// finds the right source (or synthesise/skip kicks in).
 		if p.SourceID != "" {
 			for j := range sources {
-				if sources[j].ID == p.SourceID && sourceTypeCompatible(p.Source, sources[j].SourceKeyType) {
+				if presetSourceIDMatches(sources[j], *p) {
 					copySource := sources[j]
 					PrepareConfiguredSource(&copySource)
 					matchedSource = &copySource

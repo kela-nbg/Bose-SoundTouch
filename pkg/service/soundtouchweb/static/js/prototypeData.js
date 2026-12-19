@@ -209,6 +209,19 @@ export function controlTargets(bound, physical, claims, reads, fresh) {
                 };
             }
         }
+        if (target) {
+            // Volume follows the physical card, even when transport follows the leader.
+            target.volumeRoute = null;
+            if (transport?.group) {
+                const master = targets.find(candidate => candidate.hardwareId === membership.leader);
+                target.volumeRoute = {
+                    identity: JSON.stringify([transport.identity, master.identity]),
+                    masterId: master === target ? null : master.id,
+                };
+            } else if (membership?.leader === null) {
+                target.volumeRoute = { identity: target.identity, masterId: null };
+            }
+        }
         return { target, transport };
     });
 }
@@ -270,8 +283,8 @@ export function startPrototypeLiveState({
         const bound = bindDevices(config, physical, hasInventory, stale);
         const claims = zoneClaims(bound, physical);
         const groupingClaims = groupingEnabled ? zoneClaims(bound, physical, true) : claims;
-        const key = bound.every(({ reach }) => reach === 'Online') ? JSON.stringify([
-            bound.map(({ device }) => [device.hardwareId, device.controlId, device.status?.epoch]),
+        const key = bound.some(({ reach }) => reach === 'Online') ? JSON.stringify([
+            bound.map(({ device, reach }) => reach === 'Online' ? [device.hardwareId, device.controlId, device.status?.epoch] : null),
             claims, groupingClaims,
         ]) : null;
 
@@ -282,7 +295,8 @@ export function startPrototypeLiveState({
             // Each context owns its reads, including when a previous key
             // recurs during a join/leave sequence.
             const reads = zoneReads = [];
-            if (key) bound.forEach(async ({ device }, index) => {
+            if (key) bound.forEach(async ({ device, reach }, index) => {
+                if (reach !== 'Online') return;
                 if (!groupingEnabled && claims.some(({ members }) => members.includes(device.hardwareId))) return;
                 try {
                     const response = await readAPI.zone(encodeURIComponent(device.controlId));
@@ -310,6 +324,16 @@ export function startPrototypeLiveState({
         }
         groupingContext = { targets, topology, generation: groupingGeneration, zoneGeneration };
         const groupingState = grouping.state();
+        if (groupingState.busy) {
+            for (const { target } of controls) {
+                if (target) target.volumeRoute = null;
+            }
+        } else if (groupingEnabled && topology === undefined) {
+            for (const [index, { target }] of controls.entries()) {
+                if (target && (memberships[index]?.leader !== null ||
+                    groupingClaims.some(claim => claim.members.includes(target.hardwareId)))) target.volumeRoute = null;
+            }
+        }
         if (groupingState.busy) controls = controls.map(control => ({ ...control, transport: null }));
         const selected = detailId();
         const index = devices.findIndex(card => card.id === selected);

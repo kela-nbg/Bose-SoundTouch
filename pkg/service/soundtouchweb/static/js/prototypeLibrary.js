@@ -108,34 +108,40 @@ export function createPrototypeLibrary({ api, dlna, getDevice, getRelay = () => 
         const key = JSON.stringify(navigation);
         const saved = [previous?.loaded, previous?.saved].find(snapshot => snapshot && snapshot.key === key);
         session = { cardId: device.id, identity, reach: device.reach, readIdentity: target?.identity,
-            id: target?.id, relay: Boolean(target && !identity), servers: [], stack: [], entries: [],
+            id: target?.id, hardwareId: target?.hardwareId, relay: Boolean(target && !identity), servers: [], stack: [], entries: [],
             total: 0, filter: '', navigation, autoOpen: !navigation, saved: identity ? null : saved };
-        if (target) refresh();
+        if (target) refresh(false);
         else resetView(session);
     }
 
-    async function refresh() {
+    async function refresh(explicit) {
         const owner = session;
         if (!owner?.readIdentity || !current(owner) || owner.refreshing) return;
         const request = {};
         if (owner.relay && owner.loaded?.key === JSON.stringify(owner.navigation)) owner.saved = owner.loaded;
-        update(owner, { request, refreshing: true, loading: false, error: '', entries: [], total: 0 });
-        const response = await read(() => api.libraryServers(owner.id));
+        update(owner, { request, refreshing: true, loading: false, message: '', error: '', entries: [], total: 0 });
+        // Only an explicit action on the owning speaker may notify sourcesUpdated.
+        const notify = explicit && !owner.relay;
+        const response = await read(() => notify ? api.libraryRefreshServers(owner.id, owner.hardwareId) : api.libraryServers(owner.id));
+        const listing = notify ? response?.data?.servers : response?.data;
         if (!current(owner) || owner.request !== request) return;
 
-        if (!response?.success || !Array.isArray(response.data)) {
+        if (!response?.success || !Array.isArray(listing)) {
             owner.servers = [];
             owner.refreshing = false;
             resetView(owner, owner.relay ? unavailable : 'Could not load media servers. Try Refresh.');
             return;
         }
-        let servers = response.data.filter(server => typeof server?.udn === 'string' && server.udn.trim());
+        let servers = listing.filter(server => typeof server?.udn === 'string' && server.udn.trim());
         if (owner.relay) {
             const known = registrations.get(owner.cardId).servers;
             servers = servers.filter(server => readyServer(server) &&
                 known.some(previous => readyServer(previous) && previous.udn === server.udn));
         } else {
             registrations.set(owner.cardId, { hardwareId: getDevice().target.hardwareId, servers });
+        }
+        if (notify && JSON.stringify(servers) === JSON.stringify(owner.servers)) {
+            owner.message = 'Serverliste unverändert.';
         }
         const selected = servers.find(server => server.ready && server.udn === owner.navigation?.udn);
         const auto = owner.autoOpen && servers.length === 1 && servers[0].ready ? servers[0] : null;
@@ -303,7 +309,7 @@ export function createPrototypeLibrary({ api, dlna, getDevice, getRelay = () => 
         }
     }
 
-    return { sync, restore, refresh, openServer: server => selectServer(server, false), showServers, navTo, openFolder, loadMore, play,
+    return { sync, restore, refresh: () => refresh(true), openServer: server => selectServer(server, false), showServers, navTo, openFolder, loadMore, play,
         setFilter: filter => { if (session) update(session, { filter }); },
         state: () => session, busy: () => operation };
 }

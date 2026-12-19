@@ -35,6 +35,10 @@ function fixture(overrides = {}, onNavigate) {
     });
     const endpoints = {
         servers: () => ok([disk]),
+        refresh: async id => {
+            const response = await endpoints.servers(id);
+            return response.success ? ok({ servers: response.data, refreshed: false }) : response;
+        },
         browse: () => page([folder, track]),
         play: () => ok({}),
         nowPlaying: reply,
@@ -46,7 +50,7 @@ function fixture(overrides = {}, onNavigate) {
         return endpoints[name](...args);
     };
     const library = createPrototypeLibrary({
-        api: { libraryServers: call('servers'), libraryBrowse: call('browse'),
+        api: { libraryServers: call('servers'), libraryRefreshServers: call('refresh'), libraryBrowse: call('browse'),
             libraryPlayChecked: call('play'), deviceNowPlaying: call('nowPlaying') },
         getDevice: () => device,
         getRelay: () => relay,
@@ -82,8 +86,9 @@ test('T02 single ready server auto-opens once, without playback', async () => {
     assert.deepEqual(f.calls[1][2], { account: 'disk/0', location: '', type: '' });
     f.library.showServers();
     await f.library.refresh();
+    assert.equal(f.state().message, 'Serverliste unverändert.');
     assert.equal(f.state().server, null);
-    assert.equal(f.calls.at(-1)[0], 'servers');
+    assert.deepEqual(f.calls.at(-1), ['refresh', 'one%3A123', 'ONE']);
 });
 
 test('T03 multiple servers require selection, and unavailable servers cannot open', async () => {
@@ -97,14 +102,14 @@ test('T03 multiple servers require selection, and unavailable servers cannot ope
     assert.equal(f.state().server, disk);
 });
 
-test('T18 refresh is read-only and removes a disappeared server from the view', async () => {
+test('T18 explicit refresh targets the owner and removes a disappeared server from the view', async () => {
     const f = fixture();
     await f.start();
     f.endpoints.servers = () => ok([other]);
     await f.library.refresh();
     assert.deepEqual(f.state().servers, [other]);
     assert.equal(f.state().server, null);
-    assert.equal(f.calls.at(-1)[0], 'servers');
+    assert.deepEqual(f.calls.at(-1), ['refresh', 'one%3A123', 'ONE']);
 });
 
 test('T05–T07 nested browse uses opaque IDs, supports back, root, and server changes', async () => {
@@ -492,7 +497,7 @@ test('T15/T22/T23 prototype integrates the existing controls and default player 
     assert.match(source('prototypeApp.js'), /at-library-controls[\s\S]*?<\$\{Controls\}[\s\S]*?<\$\{DeviceLibrary\}/);
     assert.match(source('prototypeApp.js'), /addEventListener\('popstate', onRouteChange\)/);
     assert.match(source('app.js'), /<\$\{Library\}/);
-    assert.doesNotMatch(source('prototypeLibrary.js'), /library(?:Add|Remove|Refresh|Discover)|WebSocket|setInterval/);
+    assert.doesNotMatch(source('prototypeLibrary.js'), /library(?:Add|Remove|Discover)|WebSocket|setInterval/);
 });
 
 test('T03/T05/T11/T13 shared Library templates render actionable server, folder and media rows', async () => {
@@ -572,4 +577,22 @@ test('filtered later page preserves native folder and offset and requires both o
         assert.deepEqual(f.calls.find(([name]) => name === 'play')[2].container, container);
         assert.equal(f.calls.some(([name]) => name === 'accept'), confirmed);
     }
+});
+
+test('explicit refresh cannot replace a newer device epoch or notify a relay', async () => {
+    const delayed = deferred();
+    const f = fixture({ refresh: () => delayed.promise });
+    await f.start();
+    const request = f.library.refresh();
+    f.set(speaker('one', 2));
+    await tick();
+    delayed.resolve(ok({ servers: [other], refreshed: true }));
+    await request;
+    assert.deepEqual(f.state().servers, [disk]);
+    f.setRelay(speaker('two'));
+    f.set({ id: 'one', reach: 'Offline' });
+    await tick();
+    await f.library.refresh();
+    assert.equal(f.calls.filter(([name]) => name === 'refresh').length, 1);
+    assert.ok(f.calls.some(([name, id]) => name === 'servers' && id === 'two%3A123'));
 });

@@ -2,6 +2,7 @@
 package soundtouchweb
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/gesellix/bose-soundtouch/pkg/client"
+	"github.com/gesellix/bose-soundtouch/pkg/dlna"
 	"github.com/gesellix/bose-soundtouch/pkg/models"
 	"github.com/gesellix/bose-soundtouch/pkg/service/soundtouchweb/webtypes"
 	"github.com/go-chi/chi/v5"
@@ -760,6 +762,7 @@ func (app *WebApp) ConnectDeviceWebSocket(deviceID string, conn *webtypes.Device
 	// Tracks the last now_playing source seen so a speaker stuck reporting an
 	// error source is logged once per transition into it, not on every event.
 	var prevSource string
+	diagnostic := make(chan struct{}, 1)
 
 	for {
 		// Stop if the device was removed from the registry (conn.Close()).
@@ -805,13 +808,25 @@ func (app *WebApp) ConnectDeviceWebSocket(deviceID string, conn *webtypes.Device
 		// code, symbolic name, severity. Logging them costs nothing and is
 		// exactly the evidence issue reports keep lacking (GH-701).
 		wsClient.OnDeviceError(func(event *models.ErrorUpdate) {
-			log.Printf("Speaker %s reported error %s (%s) severity=%s: %s",
+			at := time.Now()
+			log.Printf("Speaker %s reported error %s (%s) severity=%s at=%d: %s",
 				sanitizeLog(deviceID),
 				sanitizeLog(event.Error.Name),
 				sanitizeLog(event.Error.Value),
-				sanitizeLog(event.Error.Severity),
+				sanitizeLog(event.Error.Severity), at.UnixMilli(),
 				sanitizeLog(strings.TrimSpace(event.Error.Text)),
 			)
+			if event.DeviceID == "" || !speakerConnectionEventMatches(conn, event.DeviceID) {
+				return
+			}
+			select {
+			case diagnostic <- struct{}{}:
+				go func() {
+					defer func() { <-diagnostic }()
+					app.logDLNAEvidence(deviceID, conn, at)
+				}()
+			default:
+			}
 		})
 
 		// balanceUpdated carries no payload — it is a signal to re-read, not
@@ -1501,4 +1516,68 @@ func (app *WebApp) writeDeviceWebSocketUpdate(
 			},
 		})
 	})
+}
+
+// logDLNAEvidence samples only the reporting speaker. These observations never
+// enter session ownership, end detection or command handling.
+func (app *WebApp) logDLNAEvidence(id string, conn *webtypes.DeviceConnection, at time.Time) {
+	view := dlnaSession.Snapshot()
+	hardware := settingsTargetIdentity(conn)
+	if hardware == "" || view.Device != hardware || view.State != dlna.Playing ||
+		view.Index < 0 || view.Index >= len(view.Tracks) {
+		return
+	}
+
+	ctx, cancel := context.WithDeadline(context.Background(), at.Add(4*time.Second))
+	defer cancel()
+
+	renderer := boseRenderer{Client: conn.Client, identity: hardware, verify: func() error {
+		current, ok := app.GetDevice(id)
+		now := dlnaSession.Snapshot()
+		if !ok || current != conn || now.Device != hardware || now.Generation != view.Generation ||
+			now.Epoch != view.Epoch || now.Index != view.Index || ctx.Err() != nil {
+			return dlna.ErrOwnership
+		}
+		return nil
+	}}
+	uri := view.Tracks[view.Index].StreamURL
+	var previous dlna.Reading
+	for sample := 0; sample < 2; sample++ {
+		reading, err := renderer.ReadPlayback(ctx)
+		if err != nil {
+			log.Printf("Speaker %s error at=%d DLNA read unavailable", sanitizeLog(id), at.UnixMilli())
+			return
+		}
+		log.Printf("Speaker %s error at=%d elapsed_ms=%d DLNA source=%s state=%s status=%s matching_uri=%t position=%d evidence=%s",
+			sanitizeLog(id), at.UnixMilli(), time.Since(at).Milliseconds(), sanitizeLog(reading.Source),
+			sanitizeLog(reading.State), sanitizeLog(reading.Status), uri != "" && reading.URI == uri,
+			reading.Position, dlnaEvidence(previous, reading, uri))
+		if sample != 0 || reading.ForeignSource() || reading.Status != "OK" ||
+			reading.State != "PLAYING" || reading.URI != uri || uri == "" {
+			return
+		}
+		previous = reading
+		select {
+		case <-ctx.Done():
+			return
+		case <-conn.Done():
+			return
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+func dlnaEvidence(previous, current dlna.Reading, uri string) string {
+	switch {
+	case current.ForeignSource():
+		return "source-changed"
+	case current.Status == "ERROR_OCCURRED":
+		return "transport-error"
+	case uri != "" && current.URI == uri && previous.URI == uri &&
+		current.State == "PLAYING" && current.Status == "OK" &&
+		previous.Position >= 0 && current.Position > previous.Position:
+		return "progressing"
+	default:
+		return "inconclusive"
+	}
 }

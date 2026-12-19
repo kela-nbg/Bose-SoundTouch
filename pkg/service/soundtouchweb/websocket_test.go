@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/gesellix/bose-soundtouch/pkg/client"
+	"github.com/gesellix/bose-soundtouch/pkg/dlna"
 	"github.com/gesellix/bose-soundtouch/pkg/models"
 	"github.com/gesellix/bose-soundtouch/pkg/service/soundtouchweb/webtypes"
 	"github.com/gorilla/websocket"
@@ -1262,5 +1263,27 @@ func TestQueuedDeviceBroadcastCoalescesBurst(t *testing.T) {
 			t.Fatalf("coalesced worker did not drain: running=%v pending=%v", running, pending)
 		}
 		time.Sleep(time.Millisecond)
+	}
+}
+
+func TestDLNADeviceErrorEvidence(t *testing.T) {
+	const uri = "http://example.invalid/track"
+	first := dlna.Reading{Source: "INVALID_SOURCE", URI: uri, State: "PLAYING", Status: "OK", Position: 12}
+	next := first
+	next.Position++
+	if got := dlnaEvidence(first, next, uri); got != "progressing" {
+		t.Fatalf("matching INVALID_SOURCE progress: %s", got)
+	}
+	if dlnaEvidence(first, first, uri) != "inconclusive" || dlnaEvidence(first, next, "other") != "inconclusive" {
+		t.Fatal("stationary or unrelated playback counted as progress")
+	}
+	next.Status = "ERROR_OCCURRED"
+	if got := dlnaEvidence(first, next, uri); got != "transport-error" {
+		t.Fatalf("real error masked by position: %s", got)
+	}
+	next.Status = "OK"
+	next.Source = "AUX"
+	if got := dlnaEvidence(first, next, uri); got != "source-changed" {
+		t.Fatalf("stale AVTransport masked source change: %s", got)
 	}
 }

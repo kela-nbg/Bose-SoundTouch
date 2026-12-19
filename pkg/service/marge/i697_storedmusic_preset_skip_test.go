@@ -276,3 +276,42 @@ func TestMapPresetsToFullResponse_StoredMusicPresetByAccount_GH697(t *testing.T)
 		t.Errorf("bound to sourceproviderid %q, want the STORED_MUSIC provider", got[0].Source.SourceProviderID)
 	}
 }
+
+func TestStoredMusicPresetReusedSourceIDAcrossBanks(t *testing.T) {
+	sources := i697ConfiguredSources()
+	other := sources[1]
+	other.ID = "10008"
+	other.SourceKeyAccount = "another-server/0"
+	other.SourceName = "Other library"
+	sources = append(sources, other)
+
+	p := models.ServicePreset{ID: "1", ButtonNumber: "1"}
+	p.Source = constants.ProviderStoredMusic
+	p.SourceID = sources[1].ID
+	p.SourceAccount = other.SourceKeyAccount
+	p.Location = "folder/42"
+
+	if findMatchingSourceForPreset(sources[:2], p) != nil {
+		t.Fatal("sync accepted a different library with the same numeric source ID")
+	}
+	parity := mapPresetToParityXML(p, sources)
+	full := mapPresetsToFullResponse([]models.ServicePreset{p}, sources)
+	if parity == nil || parity.Source == nil || parity.Source.Username != p.SourceAccount ||
+		len(full) != 1 || full[0].Source.Username != p.SourceAccount {
+		t.Fatal("/presets and /full must both retain the claimed server account")
+	}
+
+	const account = "7000013"
+	sibling := p
+	sibling.SourceAccount = i697ServerUDN
+	ds := presetSyncFixture(t, account, map[string][]models.ServicePreset{
+		"SPEAKERA01": {p},
+		"SPEAKERB02": {sibling},
+	})
+	a := presetAt(t, ds, account, "SPEAKERA01", "1")
+	b := presetAt(t, ds, account, "SPEAKERB02", "1")
+	if a.SourceAccount != p.SourceAccount || b.SourceAccount != sibling.SourceAccount ||
+		banksAgree([]models.ServicePreset{a}, []models.ServicePreset{b}) {
+		t.Fatal("per-device readback lost the distinction between libraries")
+	}
+}

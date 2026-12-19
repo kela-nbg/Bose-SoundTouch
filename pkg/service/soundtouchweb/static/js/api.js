@@ -261,7 +261,9 @@ export const api = {
     libraryAddServer: (id, body) => req(`/api/control/devices/${id}/library/servers`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(body) }),
     // Nudges the speaker to re-read its sources, then returns what it has
     // (issue 580: a media server can vanish from one speaker's list).
-    libraryRefreshServers: (id) => req(`/api/control/devices/${id}/library/servers/refresh`, { method: 'POST' }),
+    libraryRefreshServers: (id, hardwareId) => req(`/api/control/devices/${id}/library/servers/refresh`, {
+        method: 'POST', ...(hardwareId && { headers: { [SETTINGS_TARGET_HEADER]: hardwareId } }),
+    }),
     libraryRemoveServer: (id, account) => req(`/api/control/devices/${id}/library/servers/${encodeURIComponent(account)}`, { method: 'DELETE' }),
     libraryBrowse: (id, { account, location, type, start, count }) => {
         const qs = [
