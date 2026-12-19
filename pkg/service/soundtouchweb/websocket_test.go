@@ -1442,8 +1442,11 @@ func TestFailedDLNANativeTakeover(t *testing.T) {
 	if next := dlnaSession.Snapshot(); next.Generation <= pending.Generation || next.State != dlna.Failed || next.Device != "A" {
 		t.Fatalf("readback crossed reselection: %+v", next)
 	}
-	if previous.reads != 1 || previous.writes != 1 || renderer.reads != 0 || renderer.writes != 1 {
-		t.Fatal("expected only the old ownership check and the new selection")
+	// Apply checks ownership before dispatch. selectFolder then calls stop,
+	// which independently checks the old URI before deciding against a write.
+	if previous.reads != 2 || previous.writes != 1 || renderer.reads != 0 || renderer.writes != 1 {
+		t.Fatalf("reselection reads/writes: old %d/%d, new %d/%d",
+			previous.reads, previous.writes, renderer.reads, renderer.writes)
 	}
 
 	// A newer status on the same connection also invalidates a pending GET.
@@ -1465,7 +1468,7 @@ func TestFailedDLNANativeTakeover(t *testing.T) {
 	stopped := dlnaSession.Snapshot()
 	dlnaSession.SourceChanged(stopped.Generation) // cancel the stopped session's monitor
 	if stopped.State != dlna.Stopped || stopped.Device != "A" || stopped.Index != 0 ||
-		stopped.Generation <= pending.Generation || renderer.writes != 1 {
-		t.Fatalf("readback crossed Stop: %+v", stopped)
+		stopped.Generation <= pending.Generation || renderer.reads != 1 || renderer.writes != 1 {
+		t.Fatalf("readback crossed Stop: %+v, reads/writes %d/%d", stopped, renderer.reads, renderer.writes)
 	}
 }
