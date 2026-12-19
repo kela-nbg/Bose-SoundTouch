@@ -1289,13 +1289,36 @@ func TestDLNADeviceErrorEvidence(t *testing.T) {
 }
 
 type failedSelectionRenderer struct {
-	dlna.Renderer // Any subsequent renderer operation fails the test.
-	writes int
+	uri           string
+	reads, writes int
 }
 
-func (r *failedSelectionRenderer) SetAVTransportURIContext(context.Context, string) error {
+func (r *failedSelectionRenderer) SetAVTransportURIContext(_ context.Context, uri string) error {
+	r.uri = uri
 	r.writes++
 	return dlna.ErrReadback
+}
+
+// A failed SetURI leaves ownership uncertain. Explicit Stop and reselection
+// check the old renderer before proceeding, even when it is already stopped.
+func (r *failedSelectionRenderer) ReadPlayback(context.Context) (dlna.Reading, error) {
+	r.reads++
+	return dlna.Reading{Source: "UPNP", URI: r.uri, State: "STOPPED", Status: "OK"}, nil
+}
+
+func (r *failedSelectionRenderer) AVTransportPlayContext(context.Context) error {
+	r.writes++
+	return errors.New("unexpected Play")
+}
+
+func (r *failedSelectionRenderer) AVTransportPause(context.Context) error {
+	r.writes++
+	return errors.New("unexpected Pause")
+}
+
+func (r *failedSelectionRenderer) AVTransportStop(context.Context) error {
+	r.writes++
+	return errors.New("unexpected Stop")
 }
 
 func TestFailedDLNANativeTakeover(t *testing.T) {
@@ -1397,7 +1420,7 @@ func TestFailedDLNANativeTakeover(t *testing.T) {
 	}
 	got := dlnaSession.Snapshot()
 	if got.Index != -1 || got.Device != "" || got.LastError != v.LastError ||
-		renderer.writes != 1 || conn.Status().NowPlaying.StationName != "FM4" {
+		renderer.reads != 0 || renderer.writes != 1 || conn.Status().NowPlaying.StationName != "FM4" {
 		t.Fatalf("failed takeover: %+v", got)
 	}
 
@@ -1405,16 +1428,44 @@ func TestFailedDLNANativeTakeover(t *testing.T) {
 	selectAgain := func() {
 		cmd := selection
 		cmd.Generation = dlnaSession.Snapshot().Generation
-		cmd.Target = &failedSelectionRenderer{}
+		renderer = &failedSelectionRenderer{}
+		cmd.Target = renderer
 		if err := dlnaSession.Apply(t.Context(), cmd); !errors.Is(err, dlna.ErrReadback) {
 			t.Errorf("reselection: %v", err)
 		}
 	}
 	selectAgain()
 	pending := dlnaSession.Snapshot()
+	previous := renderer
 	duringRead <- selectAgain
 	sendFM4()
 	if next := dlnaSession.Snapshot(); next.Generation <= pending.Generation || next.State != dlna.Failed || next.Device != "A" {
 		t.Fatalf("readback crossed reselection: %+v", next)
+	}
+	if previous.reads != 1 || previous.writes != 1 || renderer.reads != 0 || renderer.writes != 1 {
+		t.Fatal("expected only the old ownership check and the new selection")
+	}
+
+	// A newer status on the same connection also invalidates a pending GET.
+	pending = dlnaSession.Snapshot()
+	duringRead <- func() {
+		app.applyNowPlayingEvent(conn, &models.NowPlaying{DeviceID: "A", Source: "INVALID_SOURCE"})
+	}
+	sendFM4()
+	if next := dlnaSession.Snapshot(); next.Generation != pending.Generation || next.State != dlna.Failed {
+		t.Fatalf("readback crossed newer status: %+v", next)
+	}
+
+	duringRead <- func() {
+		if err := dlnaSession.Stop(t.Context()); err != nil {
+			t.Errorf("stop: %v", err)
+		}
+	}
+	sendFM4()
+	stopped := dlnaSession.Snapshot()
+	dlnaSession.SourceChanged(stopped.Generation) // cancel the stopped session's monitor
+	if stopped.State != dlna.Stopped || stopped.Device != "A" || stopped.Index != 0 ||
+		stopped.Generation <= pending.Generation || renderer.writes != 1 {
+		t.Fatalf("readback crossed Stop: %+v", stopped)
 	}
 }
