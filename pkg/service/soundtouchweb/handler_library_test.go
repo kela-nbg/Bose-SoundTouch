@@ -1141,3 +1141,34 @@ func TestLibraryNowPlayingContext(t *testing.T) {
 		t.Fatalf("unexpected playback context: %+v", now)
 	}
 }
+
+func TestRefreshRejectsDifferentSpeakerReadback(t *testing.T) {
+	speaker, _ := setupSpeakerMock(t, map[string]string{
+		"/sources": strings.ReplaceAll(cannedSourcesResponse, "AABBCCDDEEFF", "OTHER"),
+	})
+	defer speaker.Close()
+
+	app := newLibraryTestApp(speaker.URL)
+	req := withChiParams(httptest.NewRequest(http.MethodPost, "/", nil), map[string]string{"id": "lib-device"})
+	w := httptest.NewRecorder()
+	app.HandleRefreshLibraryServers(w, req)
+	if w.Code != http.StatusConflict || strings.Contains(w.Body.String(), "nas-udn") {
+		t.Fatalf("foreign server list accepted: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestRefreshRejectsReboundTargetBeforeNotification(t *testing.T) {
+	speaker := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("stale refresh contacted the replacement speaker")
+	}))
+	defer speaker.Close()
+
+	app := newLibraryTestApp(speaker.URL)
+	req := withChiParams(httptest.NewRequest(http.MethodPost, "/", nil), map[string]string{"id": "lib-device"})
+	req.Header.Set(settingsTargetHeader, "PREVIOUS")
+	w := httptest.NewRecorder()
+	app.HandleRefreshLibraryServers(w, req)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("stale target returned %d", w.Code)
+	}
+}

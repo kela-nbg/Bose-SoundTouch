@@ -295,7 +295,13 @@ func (app *WebApp) HandleRefreshLibraryServers(w http.ResponseWriter, r *http.Re
 
 	refreshed := false
 
-	if boseDeviceID := app.boseDeviceID(device); boseDeviceID != "" {
+	boseDeviceID := app.boseDeviceID(device)
+	if expected := strings.TrimSpace(r.Header.Get(settingsTargetHeader)); expected != "" && expected != boseDeviceID {
+		app.sendError(w, "Library device changed", http.StatusConflict)
+		return
+	}
+
+	if boseDeviceID != "" {
 		if err := device.Client.NotifySourcesUpdated(boseDeviceID); err == nil {
 			refreshed = true
 		} else {
@@ -314,9 +320,20 @@ func (app *WebApp) HandleRefreshLibraryServers(w http.ResponseWriter, r *http.Re
 		}
 	}
 
+	if current, ok := app.GetDevice(deviceID); !ok || current != device {
+		app.sendError(w, "Library device changed", http.StatusConflict)
+		return
+	}
+
 	sources, err := device.Client.GetSources()
 	if err != nil {
 		app.sendError(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	if current, ok := app.GetDevice(deviceID); !ok || current != device ||
+		(boseDeviceID != "" && sources.DeviceID != "" && sources.DeviceID != boseDeviceID) {
+		app.sendError(w, "Library device changed", http.StatusConflict)
 		return
 	}
 

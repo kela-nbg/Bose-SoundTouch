@@ -59,6 +59,12 @@ function volumeHarness(t, initial = target(), overrides = {}) {
             if (current && status.revision > current.status.revision) current = { ...current, status };
         },
         client: {
+            zoneMemberVolume(master, member, level) {
+                writes.push([master, member, level]);
+                const request = deferred();
+                pending.push(request);
+                return request.promise;
+            },
             volume(id, level) {
                 writes.push([id, level]);
                 if (overrides.volume) return overrides.volume();
@@ -631,4 +637,29 @@ test('DLNA readbacks cannot substitute a different level for a slider gesture', 
     volume.commit(5);
     assert.deepEqual(volume.writes, []);
     assert.equal(volume.state().value, 10);
+});
+
+test('individual member volume follows role swaps and discards a late member read', async t => {
+    const bound = pair();
+    bound[0].device.controlId = 'host:1';
+    const route = leader => project(bound, [{ leader, members: ['a', 'b'] }])[1].target;
+    const reply = deferred();
+    const v = volumeHarness(t, route('a'), { device: () => reply.promise });
+    v.submit(0);
+    assert.deepEqual(v.writes, [['host%3A1', 'b', 0]]);
+    v.pending[0].resolve(ok());
+    await flush();
+    assert.deepEqual(v.reads, ['b']);
+    v.update(route('b'));
+    reply.resolve(ok({ info: { device_id: 'b' }, status: target('b', 0, 2).status }));
+    await flush();
+    assert.equal(v.state().confirmed, 35);
+    assert.equal(v.state().message, '');
+    v.submit(0);
+    assert.deepEqual(v.writes[1], ['b', 0]);
+    v.update(route('a'));
+    v.pending[1].resolve(ok());
+    await flush();
+    assert.deepEqual(v.reads, ['b']);
+    assert.equal(v.update(project(bound, [], [])[1].target).enabled, false);
 });

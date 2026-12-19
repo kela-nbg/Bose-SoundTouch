@@ -110,7 +110,8 @@ export function createPrototypeVolume({ getTarget, onChange, onReadback, client 
 
     function sync() {
         const target = getTarget();
-        const next = disposed || confirmedVolume(target) === null ? undefined : target.identity;
+        const next = disposed || !target?.identity || confirmedVolume(target) === null || target.volumeRoute === null
+            ? undefined : JSON.stringify([target.identity, target.volumeRoute?.identity]);
         if (identity === next) return;
         generation++;
         identity = next;
@@ -134,7 +135,10 @@ export function createPrototypeVolume({ getTarget, onChange, onReadback, client 
             }, readbackTimeout);
             let failure;
             try {
-                const response = await client.volume(target.id, level);
+                const master = target.volumeRoute?.masterId;
+                const response = master
+                    ? await client.zoneMemberVolume(master, encodeURIComponent(target.hardwareId), level)
+                    : await client.volume(target.id, level);
                 if (response?.success !== true) {
                     // The direct API returns the JSON envelope without its HTTP status.
                     const definitive = response?.success === false &&
@@ -146,9 +150,13 @@ export function createPrototypeVolume({ getTarget, onChange, onReadback, client 
             } finally {
                 clearTimeout(timer);
             }
-            if (disposed || request.generation !== generation || getTarget()?.identity !== target.identity) return '';
+            sync();
+            if (disposed || request.generation !== generation) return '';
             const status = await readVerified(target, client.device, 'revision',
-                () => !disposed && request.generation === generation ? getTarget() : null, onReadback);
+                () => {
+                    sync();
+                    return !disposed && request.generation === generation ? getTarget() : null;
+                }, onReadback);
             if (failure?.definitive) return 'Volume change failed';
             if (confirmedVolume({ status }) === level) return 'Volume confirmed';
             return failure ? 'Volume change failed or unverified' : 'Volume change unverified';
