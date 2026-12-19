@@ -907,3 +907,52 @@ func TestSessionSourceRaceBeforePause(t *testing.T) {
 		}
 	})
 }
+
+func TestFailedTakeoverGeneration(t *testing.T) {
+	s, f := sessionFixture(t, 0)
+	for _, state := range []PlaybackState{Playing, Paused, Stopped} {
+		s.view.State = state
+		if _, ok := s.FailedSnapshot(); ok {
+			t.Fatalf("unexpected takeover candidate: %s", state)
+		}
+	}
+	s.fail(ErrReadback)
+	v, ok := s.FailedSnapshot()
+	if !ok || v.LastError == "" {
+		t.Fatal("missing failure diagnostic")
+	}
+	calls := len(f.calls)
+	s.SourceChanged(v.Generation - 1)
+	if s.Snapshot().State != Failed {
+		t.Fatal("stale event released failure")
+	}
+	s.SourceChanged(v.Generation)
+	got := s.Snapshot()
+	if got.Device != "" || got.Index != -1 || got.LastError != v.LastError ||
+		got.Generation != v.Generation+1 || len(f.calls) != calls {
+		t.Fatalf("unsafe release: %+v", got)
+	}
+	sessionOK(t, s.Select(t.Context(), v.Device, f, sessionFolder(), 1))
+	s.SourceChanged(v.Generation)
+	if s.Snapshot().Index != 1 {
+		t.Fatal("delayed takeover released new selection")
+	}
+}
+
+func TestDelayedFailedTakeoverAfterStop(t *testing.T) {
+	s, f := sessionFixture(t, 0)
+	s.fail(ErrReadback)
+	v, ok := s.FailedSnapshot()
+	if !ok {
+		t.Fatal("expected failure")
+	}
+	sessionOK(t, s.Stop(t.Context()))
+	calls := len(f.calls)
+	s.SourceChangedIf(v.Generation, func() bool {
+		t.Fatal("stale generation reached event validation")
+		return true
+	})
+	if _, failed := s.FailedSnapshot(); failed || s.Snapshot().Index != 0 || len(f.calls) != calls {
+		t.Fatal("delayed source change overrode Stop")
+	}
+}

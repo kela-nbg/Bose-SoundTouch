@@ -59,7 +59,8 @@ let dlna, pollTimer;
 
 function sessionFor(device) {
     const view = dlna?.state();
-    return view?.track && view.device === device.target?.hardwareId ? view : null;
+    return view?.track && view.device === device.target?.hardwareId &&
+        Number.isSafeInteger(view.epoch) && view.epoch > 0 && view.epoch === device.target.status?.epoch ? view : null;
 }
 
 function Playback({ device }) {

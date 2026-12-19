@@ -962,12 +962,50 @@ func (app *WebApp) ConnectDeviceWebSocket(deviceID string, conn *webtypes.Device
 	}
 }
 
+// Only failed sessions have stopped observing the renderer. Leave active
+// ownership and URI verification to the existing DLNA monitor.
+func (app *WebApp) releaseFailedDLNA(
+	id string,
+	conn *webtypes.DeviceConnection,
+	event *models.NowPlayingUpdatedEvent,
+	v dlna.Playback,
+) {
+	now := &event.NowPlaying
+	switch now.Source {
+	case "RADIO_BROWSER", "TUNEIN", "LOCAL_INTERNET_RADIO", "SPOTIFY", "BLUETOOTH", "AUX",
+		"AMAZON", "PANDORA", "IHEARTRADIO", "DEEZER", "STORED_MUSIC", "AIRPLAY":
+	default:
+		return
+	}
+
+	if conn == nil || v.State != dlna.Failed || v.Epoch <= 0 ||
+		v.Device == "" || settingsTargetIdentity(conn) != v.Device ||
+		(now.DeviceID == "" && event.DeviceID == "") ||
+		(now.DeviceID != "" && now.DeviceID != v.Device) ||
+		(event.DeviceID != "" && event.DeviceID != v.Device) {
+		return
+	}
+
+	dlnaSession.SourceChangedIf(v.Generation, func() bool {
+		app.devicesMu.RLock()
+		defer app.devicesMu.RUnlock()
+		select {
+		case <-conn.Done():
+			return false
+		default:
+		}
+		status := conn.Status()
+		return app.devices[id] == conn && status != nil && status.Epoch == v.Epoch && status.NowPlaying == now
+	})
+}
+
 func (app *WebApp) handleNowPlayingUpdatedEvent(
 	deviceID string,
 	conn *webtypes.DeviceConnection,
 	previousSource string,
 	event *models.NowPlayingUpdatedEvent,
 ) string {
+	view, failed := dlnaSession.FailedSnapshot()
 	activity := time.Now()
 	nowPlaying := &event.NowPlaying
 
@@ -989,6 +1027,9 @@ func (app *WebApp) handleNowPlayingUpdatedEvent(
 	}
 
 	app.applyNowPlayingEvent(conn, nowPlaying)
+	if failed {
+		app.releaseFailedDLNA(deviceID, conn, event, view)
+	}
 	conn.MarkEventStreamActivity(activity)
 
 	return nowPlaying.Source

@@ -1287,3 +1287,69 @@ func TestDLNADeviceErrorEvidence(t *testing.T) {
 		t.Fatalf("stale AVTransport masked source change: %s", got)
 	}
 }
+
+type failedSelectionRenderer struct {
+	dlna.Renderer // Any subsequent renderer operation fails the test.
+	writes int
+}
+
+func (r *failedSelectionRenderer) SetAVTransportURIContext(context.Context, string) error {
+	r.writes++
+	return dlna.ErrReadback
+}
+
+func TestFailedDLNANativeTakeover(t *testing.T) {
+	old := dlnaSession
+	dlnaSession = dlna.NewSession()
+	t.Cleanup(func() { dlnaSession = old })
+	conn := webtypes.NewDeviceConnection(nil, &models.DeviceInfo{DeviceID: "A"})
+	app := &WebApp{devices: map[string]*webtypes.DeviceConnection{"one": conn}, deviceBroadcastRunning: true}
+	renderer := &failedSelectionRenderer{}
+	track := &dlna.Item{StreamURL: "http://music/a", MimeType: "audio/mpeg"}
+	err := dlnaSession.Apply(t.Context(), dlna.Command{
+		Action: "select", Target: renderer, Device: "A", Epoch: conn.Status().Epoch,
+		Folder: dlna.BrowseResult{Entries: []dlna.Entry{{Track: track}}},
+	})
+	if !errors.Is(err, dlna.ErrReadback) {
+		t.Fatal("expected failed selection", err)
+	}
+	v := dlnaSession.Snapshot()
+	event := &models.NowPlayingUpdatedEvent{DeviceID: "A", NowPlaying: models.NowPlaying{DeviceID: "A"}}
+	send := func(source string) {
+		event.NowPlaying.Source = source
+		app.handleNowPlayingUpdatedEvent("one", conn, "UPNP", event)
+		event = &models.NowPlayingUpdatedEvent{DeviceID: "A", NowPlaying: models.NowPlaying{DeviceID: "A"}}
+	}
+	for _, source := range []string{"INVALID_SOURCE", "UPNP", "", "UNKNOWN", "UNKNOWN_SOURCE_ERROR", "OTHER"} {
+		send(source)
+	}
+	event.DeviceID = "B"
+	send("RADIO_BROWSER")
+	event.NowPlaying.DeviceID = "B"
+	send("RADIO_BROWSER")
+	event.NowPlaying.Source = "RADIO_BROWSER"
+	conn.UpdateStatus(func(status *webtypes.DeviceStatus) { status.NowPlaying = &event.NowPlaying })
+	wrong := v
+	wrong.Epoch++
+	app.releaseFailedDLNA("one", conn, event, wrong)
+	wrong = v
+	wrong.Generation--
+	app.releaseFailedDLNA("one", conn, event, wrong)
+	app.devices["one"] = webtypes.NewDeviceConnection(nil, conn.DeviceInfo)
+	app.releaseFailedDLNA("one", conn, event, v)
+	app.devices["one"] = conn
+	delayed := event
+	event = &models.NowPlayingUpdatedEvent{DeviceID: "A", NowPlaying: models.NowPlaying{DeviceID: "A"}}
+	send("INVALID_SOURCE")
+	app.releaseFailedDLNA("one", conn, delayed, v)
+	if got := dlnaSession.Snapshot(); got.Generation != v.Generation || got.State != dlna.Failed {
+		t.Fatal("unconfirmed event released ownership")
+	}
+	event.NowPlaying.StationName = "FM4"
+	send("RADIO_BROWSER")
+	got := dlnaSession.Snapshot()
+	if got.Index != -1 || got.Device != "" || got.LastError != v.LastError ||
+		renderer.writes != 1 || conn.Status().NowPlaying.StationName != "FM4" {
+		t.Fatalf("failed takeover: %+v", got)
+	}
+}
