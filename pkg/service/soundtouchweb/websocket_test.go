@@ -1302,15 +1302,35 @@ func TestFailedDLNANativeTakeover(t *testing.T) {
 	old := dlnaSession
 	dlnaSession = dlna.NewSession()
 	t.Cleanup(func() { dlnaSession = old })
-	conn := webtypes.NewDeviceConnection(nil, &models.DeviceInfo{DeviceID: "A"})
+	duringRead := make(chan func(), 1)
+	var response atomic.Value
+	var reads atomic.Int32
+	const fm4 = `<nowPlaying deviceID="A" source="RADIO_BROWSER"><stationName>FM4</stationName><ContentItem location="/fm4"/></nowPlaying>`
+	response.Store(fm4)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/now_playing" {
+			t.Errorf("unexpected command %s %s", r.Method, r.URL.Path)
+			http.Error(w, "unexpected command", http.StatusBadRequest)
+			return
+		}
+		reads.Add(1)
+		select {
+		case run := <-duringRead:
+			run()
+		default:
+		}
+		_, _ = w.Write([]byte(response.Load().(string)))
+	}))
+	defer server.Close()
+	conn := webtypes.NewDeviceConnection(client.NewClientFromHost(server.URL), &models.DeviceInfo{DeviceID: "A"})
 	app := &WebApp{devices: map[string]*webtypes.DeviceConnection{"one": conn}, deviceBroadcastRunning: true}
 	renderer := &failedSelectionRenderer{}
 	track := &dlna.Item{StreamURL: "http://music/a", MimeType: "audio/mpeg"}
-	err := dlnaSession.Apply(t.Context(), dlna.Command{
+	selection := dlna.Command{
 		Action: "select", Target: renderer, Device: "A", Epoch: conn.Status().Epoch,
 		Folder: dlna.BrowseResult{Entries: []dlna.Entry{{Track: track}}},
-	})
-	if !errors.Is(err, dlna.ErrReadback) {
+	}
+	if err := dlnaSession.Apply(t.Context(), selection); !errors.Is(err, dlna.ErrReadback) {
 		t.Fatal("expected failed selection", err)
 	}
 	v := dlnaSession.Snapshot()
@@ -1345,11 +1365,56 @@ func TestFailedDLNANativeTakeover(t *testing.T) {
 	if got := dlnaSession.Snapshot(); got.Generation != v.Generation || got.State != dlna.Failed {
 		t.Fatal("unconfirmed event released ownership")
 	}
-	event.NowPlaying.StationName = "FM4"
-	send("RADIO_BROWSER")
+	if reads.Load() != 0 {
+		t.Fatal("stale or invalid event triggered readback")
+	}
+	// A delayed event can pass every local fence, even for this generation.
+	sendFM4 := func() {
+		event.NowPlaying.StationName = "FM4"
+		event.NowPlaying.ContentItem = &models.ContentItem{Location: "/fm4"}
+		send("RADIO_BROWSER")
+	}
+	for i, body := range []string{
+		`<nowPlaying deviceID="A" source="UPNP"><ContentItem location="http://music/a"/></nowPlaying>`,
+		strings.Replace(fm4, `deviceID="A"`, `deviceID="B"`, 1),
+		strings.Replace(fm4, "/fm4", "/other", 1),
+		strings.Replace(fm4, "FM4", "Other", 1),
+		`<nowPlaying deviceID="A" source="INVALID_SOURCE"/>`,
+		`<nowPlaying`,
+	} {
+		response.Store(body)
+		sendFM4()
+		got := dlnaSession.Snapshot()
+		if reads.Load() != int32(i+1) || got.Generation != v.Generation || got.State != dlna.Failed || got.LastError != v.LastError {
+			t.Fatalf("unconfirmed readback %q: %+v", body, got)
+		}
+	}
+	response.Store(fm4)
+	before := reads.Load()
+	sendFM4()
+	if reads.Load() != before+1 {
+		t.Fatal("expected one confirmation read")
+	}
 	got := dlnaSession.Snapshot()
 	if got.Index != -1 || got.Device != "" || got.LastError != v.LastError ||
 		renderer.writes != 1 || conn.Status().NowPlaying.StationName != "FM4" {
 		t.Fatalf("failed takeover: %+v", got)
+	}
+
+	// Even a matching reply belongs only to the generation that started the GET.
+	selectAgain := func() {
+		cmd := selection
+		cmd.Generation = dlnaSession.Snapshot().Generation
+		cmd.Target = &failedSelectionRenderer{}
+		if err := dlnaSession.Apply(t.Context(), cmd); !errors.Is(err, dlna.ErrReadback) {
+			t.Errorf("reselection: %v", err)
+		}
+	}
+	selectAgain()
+	pending := dlnaSession.Snapshot()
+	duringRead <- selectAgain
+	sendFM4()
+	if next := dlnaSession.Snapshot(); next.Generation <= pending.Generation || next.State != dlna.Failed || next.Device != "A" {
+		t.Fatalf("readback crossed reselection: %+v", next)
 	}
 }

@@ -4,7 +4,9 @@ package soundtouchweb
 import (
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"errors"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -986,7 +988,7 @@ func (app *WebApp) releaseFailedDLNA(
 		return
 	}
 
-	dlnaSession.SourceChangedIf(v.Generation, func() bool {
+	current := func() bool {
 		app.devicesMu.RLock()
 		defer app.devicesMu.RUnlock()
 		select {
@@ -995,8 +997,57 @@ func (app *WebApp) releaseFailedDLNA(
 		default:
 		}
 		status := conn.Status()
-		return app.devices[id] == conn && status != nil && status.Epoch == v.Epoch && status.NowPlaying == now
-	})
+		return app.devices[id] == conn && status != nil && status.Epoch == v.Epoch && status.NowPlaying == now &&
+			settingsTargetIdentity(conn) == v.Device
+	}
+
+	// Events have no timestamp. Confirm independently without holding the
+	// registry or session lock, then fence the result against newer commands.
+	if conn.Client == nil || !current() {
+		return
+	}
+	snapshot, failed := dlnaSession.FailedSnapshot()
+	if !failed || snapshot.Generation != v.Generation || snapshot.Device != v.Device || snapshot.Epoch != v.Epoch {
+		return
+	}
+	reader := &http.Client{
+		Timeout:       2 * time.Second,
+		Transport:     &http.Transport{DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := reader.Get(conn.Client.BaseURL() + "/now_playing")
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return
+	}
+	const limit = 256 << 10
+	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	var live models.NowPlaying
+	if err != nil || len(body) > limit || xml.Unmarshal(body, &live) != nil ||
+		live.DeviceID != v.Device || live.Source != now.Source ||
+		!matchesNativeIdentity(now, &live) {
+		return
+	}
+	dlnaSession.SourceChangedIf(v.Generation, current)
+}
+
+func matchesNativeIdentity(event, live *models.NowPlaying) bool {
+	matches := func(expected, actual string) bool { return expected == "" || expected == actual }
+	if !matches(event.SourceAccount, live.SourceAccount) ||
+		!matches(event.StationLocation, live.StationLocation) ||
+		!matches(event.StationName, live.StationName) {
+		return false
+	}
+	item := event.ContentItem
+	if item == nil {
+		return true
+	}
+	return live.ContentItem != nil && matches(item.Source, live.ContentItem.Source) &&
+		matches(item.SourceAccount, live.ContentItem.SourceAccount) &&
+		matches(item.Location, live.ContentItem.Location)
 }
 
 func (app *WebApp) handleNowPlayingUpdatedEvent(
