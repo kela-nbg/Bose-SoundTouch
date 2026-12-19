@@ -6,6 +6,7 @@ import (
 	"math/rand/v2"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -67,6 +68,7 @@ type Playback struct {
 // originating generation may consume the result.
 type Session struct {
 	mu       sync.Mutex
+	failed   atomic.Pointer[Playback] // immutable event-time ownership, without the queue
 	view     Playback
 	target   Renderer
 	owned    bool // SetURI may start playback even if the request times out
@@ -103,6 +105,7 @@ func (s *Session) Snapshot() Playback {
 }
 
 func (s *Session) invalidate() {
+	s.failed.Store(nil)
 	s.view.Generation++
 	if s.timer != nil {
 		s.timer.Stop()
@@ -124,6 +127,9 @@ func (s *Session) fail(err error) error {
 	s.invalidate()
 	s.view.State = Failed
 	s.view.LastError = err.Error()
+	v := s.view
+	v.Tracks = nil
+	s.failed.Store(&v)
 	return err
 }
 
@@ -337,12 +343,29 @@ func (s *Session) stop(ctx context.Context) error {
 	return nil
 }
 
+// FailedSnapshot captures ownership at event arrival. Never wait behind a
+// selection or Stop and attribute an older notification to its result.
+func (s *Session) FailedSnapshot() (Playback, bool) {
+	if v := s.failed.Load(); v != nil {
+		return *v, true
+	}
+	return Playback{}, false
+}
+
 // SourceChanged releases a confirmed external takeover without stopping it.
 func (s *Session) SourceChanged(generation uint64) {
+	s.SourceChangedIf(generation, func() bool { return true })
+}
+
+// SourceChangedIf validates external evidence under the same lock as commands.
+// The predicate must not call back into the session.
+func (s *Session) SourceChangedIf(generation uint64, current func() bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if generation == s.view.Generation {
+	if generation == s.view.Generation && current() {
+		diagnostic := s.view.LastError
 		s.release()
+		s.view.LastError = diagnostic
 	}
 }
 
