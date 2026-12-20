@@ -487,11 +487,11 @@ func (app *WebApp) addLibraryAccount(device *webtypes.DeviceConnection, account,
 	// never fail the request.
 	if boseDeviceID != "" {
 		if nudgeErr := device.Client.NotifySourcesUpdated(boseDeviceID); nudgeErr == nil {
-			refreshed = true
+			return true, nil
 		}
 	}
 
-	return refreshed, nil
+	return false, nil
 }
 
 // HandleRemoveLibraryServer unregisters a DLNA media server from a specific
