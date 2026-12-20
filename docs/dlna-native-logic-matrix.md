@@ -1,6 +1,6 @@
 # DiskStation and STORED_MUSIC delta matrix
 
-The comparison uses local Git objects for gesellix/Bose-SoundTouch v0.141.0 (`c06e77d3164a4b7ae46560fdb1c37f6315e7b2cd`, O) and PR24 base (`1357ce76766dea768513c60884ac67733785e50d`, B). The reviewed candidate (C) is `875a2f3290eacc828eaeff0a4f3c736c7b5cb36a`. Its Git tree for `pkg/service/soundtouchweb` is `4f11e8cbd21e8a1386a694473df90de5942cae7e`. This revision changes only the matrix. Paths below are relative to `pkg/service/soundtouchweb` and its `static/js` directory. P denotes `prototypeLibrary.js`, L denotes `components/Library.js` and H denotes `handler_library.go`.
+The comparison uses local Git objects for gesellix/Bose-SoundTouch v0.141.0 (`c06e77d3164a4b7ae46560fdb1c37f6315e7b2cd`, O) and PR24 base (`1357ce76766dea768513c60884ac67733785e50d`, B). The reviewed candidate (C) is `bad2401b5441bf1269dc3a50899414731586e173`. Its Git tree for `pkg/service/soundtouchweb` is `4f11e8cbd21e8a1386a694473df90de5942cae7e`. This revision changes only the matrix. Paths below are relative to `pkg/service/soundtouchweb` and its `static/js` directory. P denotes `prototypeLibrary.js`, L denotes `components/Library.js` and H denotes `handler_library.go`.
 
 | Topic | Reused native path from O | Change from B to C | Justified difference from O and reason |
 |---|---|---|---|
@@ -19,21 +19,22 @@ The comparison uses local Git objects for gesellix/Bose-SoundTouch v0.141.0 (`c0
 | Presets | L savePresetFor and PresetPicker | Unchanged | Shared named item and verifyPresetEdit preserve bank checks. Prototype also checks current session and blocks cached edits. |
 | Artists and artwork | H HandleLibraryBrowse and speaker metadata | Unchanged | Keep B artistName mapping and per-entry filtering. Artwork enrichment supplies no playback identity. |
 
-## Evidence for C
+## Evidence by revision
 
-KEW2 task `KEW2-20261220-3e82c94d` identifies the task across revisions. The following records have different scopes.
+KEW2 task `KEW2-20261220-3e82c94d` spans three revisions. Local Git objects confirm that all three share the soundtouchweb tree above. Each receipt applies only to its own commit.
 
-| Evidence | Observed outcome | Limits |
+| Evidence | Revision | Outcome and scope |
 |---|---|---|
-| Runner | Local HEAD matches C. The B-to-C diff includes this document, four JavaScript files, the Go handler and two test files. | The supplied task omits the historical Runner run ID, profile, detailed outcomes and receipt hash. |
-| KEW2 test Verifier | The review request explicitly records `go_outcome=passed` in the test receipt. | The Verifier run ID, exact check profile, remaining check results and receipt hash are absent from the supplied materials. Go is unavailable for a local rerun. |
-| Independent source comparison | The review request records a separate independent comparison. The loading concern was false. In C, L lines 268–269 and 290–291 clear the respective flags before returning on failure. | This source review is separate from KEW2 receipts. The task supplies no itemized reviewer verdict for the other differences. The classifications above are the matrix author's assessment. |
-| Local frontend regression on C | Node v24.24.0 passed 389 tests across 31 files individually, with zero failures, skips or cancellations. The aggregate run passed all 31 files. | Fixtures and simulated events cover library operations, recovery, command feedback, presets and topology. They cannot establish live speaker behavior or full legacy browser behavior. |
+| Earlier KEW2 test receipt | `d9a2e5bfbaf26e9291a234a1216b4fe137cf1c78` | The earlier review referenced a terminal Go/Verifier receipt. The matrix at 875a did not report its result. |
+| Earlier KEW2 test receipt | `875a2f3290eacc828eaeff0a4f3c736c7b5cb36a` | The matrix at bad2401 records `go_outcome=passed` for 875a. |
+| KEW2 test Verifier | C (`bad2401`) | The supplied review reports that this exact candidate passed verification. The supplied material omits the detailed check profile, individual outcomes, run ID and receipt hash. |
+| Independent source review | C (`bad2401`) | The reviewer found the per-topic comparison broadly consistent and requested correction of the candidate identity and evidence attribution. The review requested no code change. The earlier loading-state concern was resolved by inspection of L lines 268–269 and 290–291. |
+| Local frontend regression | 875a | The matrix at bad2401 reports that Node v24.24.0 passed 389 tests across 31 files individually, with zero failures, skips or cancellations. The aggregate run passed all 31 files. |
+| Local Git checks | B to C | The diff includes this document, four JavaScript files, the Go handler and two test files. `git diff --check` passed. |
 
-To reproduce the frontend checks from `pkg/service/soundtouchweb`, run `node --test frontend_test/*.test.mjs` and `for file in frontend_test/*.test.mjs; do node "$file" || exit 1; done`. The local `git diff --check` from B to C passed.
+To reproduce the frontend checks from `pkg/service/soundtouchweb`, run `node --test frontend_test/*.test.mjs` and `for file in frontend_test/*.test.mjs; do node "$file" || exit 1; done`.
 
-## Unresolved items
+## Unresolved observations and release status
 
-- **Evidence** — The historical run identifiers, exact profiles and receipt hashes require the original task records. The Git tree identifies code and tests only. A future documentation commit will have its own identity.
-- **Timing and recovery** — UI deadlines discard late replies. Dispatched requests can finish after timeout. There is no automatic retry. NAS latency, physical double-press timing and skip outcomes without fresh feedback remain unmeasured.
-- **Release** — Review requested this documentation correction. Final approval, merge, build, deployment and technical healthcheck have no evidence here. Jan’s ST10 UAT remains separate. No hardware effect is claimed.
+- **Runtime and hardware** — Fixtures and simulated events leave full legacy browser behavior, NAS latency, physical double-press timing and skip outcomes without fresh feedback unobserved. UI deadlines discard late replies. Dispatched requests can finish after timeout. There is no automatic retry.
+- **Technical workflow** — These observation gaps do not block technical review or release work. Final approval, merge, build, deployment and technical healthcheck remain unconfirmed here. Jan’s ST10 UAT remains separate. No hardware effect is claimed.
