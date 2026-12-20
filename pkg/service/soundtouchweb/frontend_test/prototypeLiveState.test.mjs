@@ -21,6 +21,7 @@ const hooks = registerHooks({
 globalThis.document = { getElementById: () => null };
 const { mergeDevicesSnapshot, mergeStatusUpdate } = await import('../static/js/app.js');
 const { transportActions } = await import('../static/js/prototypeControls.js');
+const { createPrototypeLibrary } = await import('../static/js/prototypeLibrary.js');
 delete globalThis.document;
 hooks.deregister();
 
@@ -79,6 +80,7 @@ function harness(t, options = {}) {
         onChange(state, controls) {
             snapshots.push(state);
             latestControls = controls;
+            options.publish?.({ ...state.devices[0], ...controls[0] });
         },
         readAPI: options.useRealAPI ? undefined : {
             devices() {
@@ -433,4 +435,38 @@ test('UPNP volume changes stay read-only and stale samples cannot replace newer 
     assert.equal(live.controls[0].target.status.volume.ActualVolume, 10);
     assert.equal(live.controls[1].target.status.volume.ActualVolume, 0);
     assert.deepEqual(transportActions(live.controls[0].target), {});
+});
+
+test('READY library remains read-only across foreground and socket loss, then revalidates', async t => {
+    let device;
+    const calls = [];
+    const disk = { udn: 'disk', name: 'DiskStation', registered: true, ready: true };
+    const folder = { name: 'Music', location: 'old-token', isDir: true, type: 'dir' };
+    const library = createPrototypeLibrary({
+        api: {
+            libraryServers() { calls.push('list'); return ok([disk]); },
+            libraryBrowse(_, frame) { calls.push(frame.location); return ok({ entries: [{ ...folder }] }); },
+        },
+        getDevice: () => device, onChange() {},
+        verifyTransport() { calls.push('write'); return true; },
+    });
+    const live = harness(t, { publish(next) { device = next; library.sync(device); } });
+    live.ws.snapshot(both(status(1, { nowPlayingRevision: 1 })));
+    await flush();
+    await library.openFolder(library.state().entries[0]);
+    const old = library.state().stack.at(-1);
+    live.visibility('hidden');
+    live.visibility('visible');
+    live.ws.onclose();
+    assert.equal(library.state().server.name, 'DiskStation');
+    assert.equal(library.state().cached, true);
+    assert.equal(library.state().error, '');
+    assert.equal(library.state().stack.at(-1).label, 'Music');
+    await library.playFolder(old, () => false);
+    live.retry();
+    live.ws.snapshot(both(status(2, { epoch: 2, nowPlayingRevision: 2 })));
+    await flush();
+    await library.playFolder(old, () => false);
+    assert.deepEqual(calls, ['list', '', 'old-token', 'list', '']);
+    assert.equal(library.state().cached, false);
 });

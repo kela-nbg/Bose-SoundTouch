@@ -5,6 +5,26 @@ import { useDiscreteCommand } from '../discreteCommand.js';
 
 const html = htm.bind(h);
 
+export function useContentPlaybackCommand(request, status, currentTargetIdentity, onStatusReadback) {
+    const started = useRef(false);
+    const result = useDiscreteCommand({
+        deviceId: request?.deviceId,
+        status,
+        onStatusReadback,
+        readbackDelays: request?.readbackDelays,
+        targetIdentity: request?.targetIdentity,
+        currentTargetIdentity,
+    });
+    useEffect(() => {
+        if (!request || started.current) return;
+        started.current = true;
+        result.run(request.action, request.invoke, request.expected, {
+            expectedFromResponse: request.expectedFromResponse,
+        });
+    }, [request]);
+    return result;
+}
+
 export function ContentPlaybackCommand({
     request,
     devices,
@@ -12,25 +32,10 @@ export function ContentPlaybackCommand({
     onStateChange,
     onClear,
 }) {
-    const started = useRef(false);
     const observedCommand = useRef(false);
     const device = request ? devices[request.deviceId] : null;
-    const { command, busy, statusText, run } = useDiscreteCommand({
-        deviceId: request?.deviceId,
-        status: device?.status,
-        onStatusReadback,
-        readbackDelays: request?.readbackDelays,
-        targetIdentity: request?.targetIdentity,
-        currentTargetIdentity: device?.info?.device_id,
-    });
-
-    useEffect(() => {
-        if (!request || started.current) return;
-        started.current = true;
-        run(request.action, request.invoke, request.expected, {
-            expectedFromResponse: request.expectedFromResponse,
-        });
-    }, [request]);
+    const { command, busy, statusText } = useContentPlaybackCommand(
+        request, device?.status, device?.info?.device_id, onStatusReadback);
 
     useEffect(() => {
         if (command) {

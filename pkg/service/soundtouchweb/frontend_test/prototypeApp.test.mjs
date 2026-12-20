@@ -65,7 +65,8 @@ test('no separate media playback controller or polling endpoint', () => {
 });
 
 test('folder control selects only the current speaker’s open folder', () => {
-    const device = { id: 'a', target: { identity: 'A', status: { nowPlayingRevision: 3 } },
+    const device = { id: 'a', target: { identity: 'A', id: 'a', hardwareId: 'A',
+        status: { epoch: 1, revision: 3, connectivity: 'online', nowPlayingRevision: 3 } },
         transport: { cardId: 'a', identity: 'A' } };
     const folder = { location: 'opaque', label: 'Album' };
     const state = { cardId: 'a', identity: 'A', stack: [folder], server: {} };

@@ -310,6 +310,21 @@ async function radioCommand({ action, target, current, canSend, verify, onReadba
         sameStream(stream, radioStream(after.nowPlaying)) ? 'Station playback confirmed' : failure };
 }
 
+function storedSkipText(skip, status) {
+    const now = status.nowPlaying;
+    if (now?.Source !== 'STORED_MUSIC') return null;
+    if (status.nowPlayingRevision > skip.revision) {
+        const before = skip.before;
+        if (before.TrackID && now.TrackID ? before.TrackID !== now.TrackID :
+            before.ContentItem?.Location && now.ContentItem?.Location ?
+                before.ContentItem.Location !== now.ContentItem.Location :
+                before.Track && now.Track && before.Track !== now.Track) return 'Track changed.';
+        const position = trackSkipExpectation(now, true).previousPosition;
+        if (skip.previous && position !== null && position < skip.position) return 'Playback position reset.';
+    }
+    return skip.previous ? 'Previous accepted. A second press may go back.' : 'Next accepted.';
+}
+
 export function usePrototypeTransport(device, getDevice, onReadback, verify) {
     const target = device.target;
     const transport = device.transport?.cardId === device.id ? device.transport : null;
@@ -324,6 +339,10 @@ export function usePrototypeTransport(device, getDevice, onReadback, verify) {
     if (saved && (target.status.nowPlayingRevision < saved.revision ||
         !stopped(target.status.nowPlaying, saved.stream))) owner.resume = null;
     const actions = key ? transportActions(target) : {};
+    if (transport?.group && target?.status.nowPlaying?.Source === 'STORED_MUSIC') {
+        delete actions.previous;
+        delete actions.next;
+    }
     if (owner.resume) actions.toggle = { action: 'play', key: 'PLAY', stream: saved.stream, resume: saved };
     const inFlight = useRef(false);
     const groupCommand = useRef(false);
@@ -348,7 +367,9 @@ export function usePrototypeTransport(device, getDevice, onReadback, verify) {
         }
     }, [discrete.command, discrete.busy]);
     const isBusy = () => inFlight.current || Boolean(discreteStart.current) || discrete.busy;
-    const text = explicit?.identity === transport?.identity ? explicit?.text : null;
+    const text = explicit?.skip
+        ? explicit.owner === owner && key ? storedSkipText(explicit.skip, target.status) : null
+        : explicit?.identity === transport?.identity ? explicit?.text : null;
 
     dispatch.current = (origin, name, renderedAction, previousStatus) => {
         const current = getDevice();
@@ -374,6 +395,17 @@ export function usePrototypeTransport(device, getDevice, onReadback, verify) {
                 setExplicit(previous => ({ ...previous, sending: false }));
             }
         };
+        if (currentMedia?.Source === 'STORED_MUSIC' && (name === 'previous' || name === 'next')) {
+            if (!key || contextKey(current) !== key || origin.group || current.transport.group) return false;
+            const skip = { previous: name === 'previous', before: currentMedia,
+                revision: current.target.status.nowPlayingRevision, position: action.expected.previousPosition };
+            // Release after the checked write. Live events supply evidence without
+            // holding the next deliberate press behind a status poll.
+            invoke().then(() => setExplicit({ identity: origin.identity, owner, skip }),
+                error => setExplicit({ identity: origin.identity,
+                    text: error?.definitive ? 'Skip failed.' : 'Skip unverified.' }));
+            return true;
+        }
         if (action.action !== 'stop') {
             discreteStart.current = { identity: transport.identity, previous: discrete.command };
             const started = discrete.run(action.action, invoke, action.expected);
@@ -406,6 +438,10 @@ export function usePrototypeTransport(device, getDevice, onReadback, verify) {
     function run(origin, name, renderedAction, originId) {
         if (!origin || !transport || origin.identity !== transport.identity || isBusy() || !renderedAction) return false;
         if (origin.cardId !== transport.cardId || Boolean(origin.group) !== Boolean(transport.group)) return false;
+        const storedSkip = target?.status.nowPlaying?.Source === 'STORED_MUSIC' &&
+            (name === 'previous' || name === 'next');
+        if (storedSkip && (origin.group || originId !== device.id || !key || binding.current !== owner ||
+            contextKey(getDevice()) !== key)) return false;
         groupCommand.current = Boolean(origin.group);
         if (renderedAction.stream) {
             const current = () => {
@@ -431,7 +467,8 @@ export function usePrototypeTransport(device, getDevice, onReadback, verify) {
         (async () => {
             const confirmed = await verify(originId, origin);
             inFlight.current = false;
-            if (!confirmed || !dispatch.current(origin, name, renderedAction, target.status)) {
+            if (!confirmed || (storedSkip && (binding.current !== owner || contextKey(getDevice()) !== key)) ||
+                !dispatch.current(origin, name, renderedAction, target.status)) {
                 setExplicit({ identity: origin.identity, text: 'Playback target could not be verified' });
             }
         })();

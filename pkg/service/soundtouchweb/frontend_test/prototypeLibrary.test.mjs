@@ -88,7 +88,7 @@ function fixture(overrides = {}, onNavigate) {
         render(request ? h(LibraryPlayback, { key: request.key, request }) : null, root);
     }
     const library = createPrototypeLibrary({
-        api: { libraryDiscover: call('discover'), libraryAddServer: call('add'), libraryServers: call('servers'), libraryRefreshServers: call('refresh'), libraryBrowse: call('browse'),
+        api: { libraryRemoveServer: call('remove'), devicePresets: call('bank'), storePresetContent: call('store'), libraryDiscover: call('discover'), libraryAddServer: call('add'), libraryServers: call('servers'), libraryRefreshServers: call('refresh'), libraryBrowse: call('browse'),
             libraryPlayChecked: call('play') },
         getDevice: () => device,
         getRelay: () => relay,
@@ -639,7 +639,7 @@ test('T15/T22/T23 prototype integrates the existing controls and default player 
     assert.match(source('prototypeApp.js'), /at-library-controls[\s\S]*?<\$\{Controls\}[\s\S]*?<\$\{DeviceLibrary\}/);
     assert.match(source('prototypeApp.js'), /addEventListener\('popstate', onRouteChange\)/);
     assert.match(source('app.js'), /<\$\{Library\}/);
-    assert.doesNotMatch(source('prototypeLibrary.js'), /libraryRemove|WebSocket|setInterval/);
+    assert.doesNotMatch(source('prototypeLibrary.js'), /WebSocket|setInterval/);
 });
 
 test('T03/T05/T11/T13 shared Library templates render actionable server, folder and media rows', async () => {
@@ -752,6 +752,12 @@ test('native selection binds the speaker and epoch without changing legacy endpo
     assert.deepEqual(JSON.parse(requests[0][1].body), item);
     assert.equal(requests[0][1].headers['X-AfterTouch-Settings-Target'], 'ONE');
     assert.equal(requests[0][1].headers['X-Library-Epoch'], '1');
+    await api.libraryRemoveServer(target.id, 'disk/0', target);
+    const [url, options] = requests.pop();
+    assert.equal(url, '/api/control/devices/one%3A123/library/servers/disk%2F0');
+    assert.equal(options.method, 'DELETE');
+    assert.equal(options.headers['X-AfterTouch-Settings-Target'], 'ONE');
+    assert.equal(options.headers['X-Library-Epoch'], '1');
     await api.libraryPlay('one', { location: 'native' });
     await api.radioBrowserPlayChecked('one', { name: 'Radio' });
     await api.devicePresets('one');
@@ -771,4 +777,81 @@ test('old CDS history and stale speaker epochs cannot supply native folder token
         await f.library.playFolder(f.state().stack.at(-1), () => false);
         assert.equal(f.calls.length, 2);
     }
+});
+
+test('removal requires current list membership and standalone verification', async () => {
+    const f = fixture({ servers: () => ok([disk, other]), remove: () => ok({}) });
+    await f.start();
+    await f.library.remove({ ...disk }, () => false);
+    f.endpoints.zone = () => false;
+    await f.library.remove(disk, () => false);
+    assert.equal(f.calls.some(([name]) => name === 'remove'), false);
+    f.endpoints.zone = () => true;
+    await f.library.remove(disk, () => false);
+    assert.deepEqual(f.calls.filter(([name]) => name === 'remove'),
+        [['remove', speaker().target.id, 'disk/0', speaker().target]]);
+});
+
+test('direct preset save uses the checked physical bank and no playback', async () => {
+    for (const entry of [track, folder]) {
+        let bank = [];
+        const f = fixture({
+            bank: () => ok({ info: { device_id: 'ONE' }, status: { epoch: 1, presets: { Preset: bank } } }),
+            store: (id, slot, item, options) => {
+                assert.equal(id, speaker().target.id);
+                assert.equal(options.headers['X-AfterTouch-Preset-Target'], 'ONE');
+                assert.equal(options.headers['X-AfterTouch-Preset-Epoch'], '1');
+                assert.equal(item.type, entry.isDir ? '' : 'track');
+                assert.equal(item.location, entry.location);
+                assert.equal(item.sourceAccount, 'disk/0');
+                bank = [{ ID: slot, ContentItem: item }];
+                return ok({});
+            },
+        });
+        await f.start();
+        await f.library.savePreset(entry, 2, () => false);
+        assert.deepEqual(f.calls.map(([name]) => name), ['servers', 'browse', 'zone', 'bank', 'store', 'bank']);
+        f.endpoints.bank = () => {
+            f.set(speaker('one', 2));
+            return ok({ info: { device_id: 'ONE' }, status: { epoch: 1, presets: { Preset: [] } } });
+        };
+        await assert.rejects(f.library.savePreset(entry, 3, () => false));
+        assert.equal(f.calls.filter(([name]) => name === 'store').length, 1);
+    }
+});
+
+test('missing optional native attributes still permit exact token confirmation', async () => {
+    const f = fixture();
+    await f.start();
+    f.endpoints.nowPlaying = () => {
+        const response = f.reply();
+        delete response.data.status.nowPlaying.ContentItem.Type;
+        response.data.status.nowPlaying.MediaItemContainer = {};
+        return response;
+    };
+    await f.play();
+    assert.equal(f.state().message, 'Playback confirmed.');
+});
+
+test('unconfirmed recovery preserves the read-only view, authoritative non-READY clears it', async () => {
+    const f = fixture();
+    await f.start();
+    await f.library.openFolder(folder);
+    const old = f.state().stack.at(-1);
+    f.set({ id: 'one', reach: 'Stale' });
+    f.endpoints.servers = () => ok(null);
+    f.set(speaker());
+    await tick();
+    assert.equal(f.state().cached, true);
+    assert.deepEqual(f.state().entries, [folder, track]);
+    assert.match(f.state().error, /Could not load/);
+    await f.play();
+    await f.library.playFolder(old, () => false);
+    await assert.rejects(f.library.savePreset(track, 1, () => false));
+    assert.deepEqual(f.calls.map(([name]) => name), ['servers', 'browse', 'browse', 'servers']);
+    f.endpoints.servers = () => ok([{ ...disk, ready: false }]);
+    await f.library.refresh();
+    assert.equal(f.state().server, null);
+    assert.deepEqual(f.state().entries, []);
+    assert.match(f.state().error, /unavailable/);
 });

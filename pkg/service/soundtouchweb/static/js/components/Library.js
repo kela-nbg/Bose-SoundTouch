@@ -2,9 +2,9 @@ import { h } from 'preact';
 import { useState, useEffect, useRef } from 'preact/hooks';
 import htm from 'htm';
 import { api } from '../api.js';
-import { filterLibraryEntries, libraryMetadata } from '../prototypeLibrary.js';
+import { serverListing, addServerAccount, removeServerAccount, discoverServers, libraryFrame, browsePage, pageTotal, libraryItem, saveLibraryPreset,
+    filterLibraryEntries, libraryMetadata } from '../prototypeLibrary.js';
 import { PresetPicker } from './PresetPicker.js';
-import { verifyPresetEdit } from '../presetMove.mjs';
 import { usePresetTarget } from '../usePresetTarget.js';
 
 const html = htm.bind(h);
@@ -32,7 +32,7 @@ export function DeviceLibrary({ library, device, playbackReason, transportBusy }
                         onClick=${() => library.navTo(stack.length - 2)}>Zurück</button>
                     <button type="button" class="btn-secondary" disabled=${refreshing}
                         onClick=${() => library.navTo(0)}>Startordner</button>`}`}
-            <button type="button" class="btn-secondary" disabled=${refreshing || !readIdentity}
+            <button type="button" class="btn-secondary" disabled=${refreshing || !readIdentity || (!relay && (library.busy() || transportBusy() || Boolean(playbackReason)))}
                 onClick=${library.refresh}>${refreshing ? 'Lädt…' : 'Aktualisieren'}</button>
         </nav>
         ${!state.identity && html`<p class="at-muted">${device.reach === 'Offline'
@@ -42,14 +42,18 @@ export function DeviceLibrary({ library, device, playbackReason, transportBusy }
         ${message && html`<p role="status">${message}</p>`}
         ${busy && html`<p role="status">${refreshing ? 'Medienserver laden…' : 'Einträge laden…'}</p>`}
         ${error && html`<p role="alert">${error}</p>`}
-        ${!server && !busy && (readIdentity || error) && (servers.length ? html`
+        ${!server && !busy && (servers.length > 0 || readIdentity || error) && (servers.length ? html`
             <ul class="tunein-list at-library-results" tabindex="0" aria-label="Bibliothekseinträge">
                 ${servers.map(srv => html`<li key=${srv.udn} class="tunein-item">
-                    <button type="button" class="at-library-entry" disabled=${!srv.ready}
+                    <button type="button" class="at-library-entry" disabled=${!readIdentity || !srv.ready || !srv.registered}
                         onClick=${() => library.openServer(srv)}>
                         <${EntryLabel} tag="span" name=${srv.name || srv.udn}
                             description=${srv.ready ? '' : 'Nicht verfügbar'} />
                     </button>
+                    ${state.identity && html`<button type="button" class="btn-secondary"
+                        disabled=${busy || library.busy() || transportBusy() || Boolean(playbackReason)}
+                        onClick=${() => window.confirm((srv.name || srv.udn) + ' von ' + device.name + ' entfernen?') &&
+                            library.remove(srv, transportBusy)}>Entfernen</button>`}
                 </li>`)}
             </ul>` : !error && html`<p>${relay ? 'Keine passenden Medienserver verfügbar.' : 'Keine Medienserver registriert.'}</p>`)}
         ${server && html`
@@ -59,7 +63,7 @@ export function DeviceLibrary({ library, device, playbackReason, transportBusy }
                     : html`<button key=${i} type="button" class="btn-secondary" disabled=${refreshing}
                         onClick=${() => library.navTo(i)}>${frame.label}</button>`)}
             </nav>
-            ${error && server.ready && (!entries.length || cached) && html`<button type="button" class="btn-secondary"
+            ${error && readIdentity && (!cached || state.listVerified) && server.ready && (!entries.length || cached) && html`<button type="button" class="btn-secondary"
                 onClick=${() => library.navTo(stack.length - 1)}>Ordner neu laden</button>`}
             ${entries.length > 0 && html`<label class="at-library-filter">
                 Filtern
@@ -82,10 +86,20 @@ export function DeviceLibrary({ library, device, playbackReason, transportBusy }
                         ${entry.playable && typeof entry.location === 'string' && entry.location.trim() && html`
                             <button type="button" class="tunein-play-btn"
                                 aria-label=${entry.name + ' abspielen · ' + device.name}
-                                disabled=${busy || !state.identity || library.busy() || transportBusy() || Boolean(playbackReason) ||
+                                disabled=${busy || cached || !state.identity || library.busy() || transportBusy() || Boolean(playbackReason) ||
                                     Boolean(entry.sourceAccount && entry.sourceAccount !== server.udn + '/0')}
                                 onClick=${() => library.play(entry, transportBusy)}>▶</button>`}
                     `}
+                    ${state.identity && !cached && !busy && !playbackReason && entry.location &&
+                        (entry.isDir || entry.playable) && html`<${PresetPicker}
+                            key=${JSON.stringify([state.identity, server.udn, entry.location])}
+                            wrapClass="library-preset-wrap" buttonClass="library-preset-btn"
+                            mappedSlot=${device.target?.status.presets?.Preset?.find(p =>
+                                p.ContentItem?.Source === 'STORED_MUSIC' &&
+                                p.ContentItem.SourceAccount === server.udn + '/0' &&
+                                p.ContentItem.Location === entry.location)?.ID}
+                            label=${entry.name + ' als Preset speichern · ' + device.name}
+                            onSave=${slot => library.savePreset(entry, slot, transportBusy)} />`}
                 </li>`)}
             </ul>
             ${entries.length > 0 && html`<div class="library-more">
@@ -166,13 +180,13 @@ export function Library({
         setEntries([]);
         setLoadingMore(false);
         if (deviceId) loadServers(deviceId);
-    }, [deviceId, physicalId]);
+    }, [deviceId, physicalId, epoch]);
 
     async function loadServers(id) {
         setLoading(true);
-        const resp = await api.libraryServers(id);
+        const { servers: listing } = await serverListing(api, id, false);
         setLoading(false);
-        if (resp.success) setServers(resp.data || []);
+        if (listing) setServers(listing);
     }
 
     // A registered media server sometimes disappears from one speaker's source
@@ -187,16 +201,15 @@ export function Library({
         setRefreshNote('');
 
         const before = servers.length;
-        const resp = await api.libraryRefreshServers(deviceId);
+        const { servers: found, error } = await serverListing(api, deviceId, true);
 
         setRefreshing(false);
 
-        if (!resp?.success) {
-            setRefreshNote(resp?.error || 'Refresh failed');
+        if (!found) {
+            setRefreshNote(error || 'Refresh failed');
             return;
         }
 
-        const found = resp.data?.servers || [];
         setServers(found);
 
         // Say what happened either way: a refresh that changes nothing looks
@@ -212,19 +225,19 @@ export function Library({
 
     async function discover() {
         setLoading(true);
-        const resp = await api.libraryDiscover(6);
+        const resp = await discoverServers(api);
         setLoading(false);
         if (resp.success) setDiscovered(resp.data || []);
     }
 
     async function addServer(srv) {
-        await api.libraryAddServer(deviceId, { udn: srv.udn, name: srv.name });
+        await addServerAccount(api, deviceId, srv);
         await loadServers(deviceId);
         setFinding(false);
     }
 
     async function removeServer(srv) {
-        await api.libraryRemoveServer(deviceId, `${srv.udn}/0`);
+        await removeServerAccount(api, deviceId, srv);
         if (server && server.udn === srv.udn) {
             setServer(null);
             setNavStack([]);
@@ -235,8 +248,8 @@ export function Library({
 
     async function openServer(srv) {
         const account = `${srv.udn}/0`;
-        setServer({ udn: srv.udn, name: srv.name, account, deviceId, physicalId });
-        const root = { label: srv.name, location: '', type: '' };
+        setServer({ udn: srv.udn, name: srv.name, account, deviceId, physicalId, epoch });
+        const root = libraryFrame({ name: srv.name });
         setNavStack([root]);
         await browseLevel(account, '', '');
     }
@@ -248,7 +261,7 @@ export function Library({
         setEntries([]);
         setTotalItems(0);
 
-        const resp = await api.libraryBrowse(deviceId, { account, location, type });
+        const resp = await browsePage(api, deviceId, account, { location, type });
 
         if (generation !== browseGeneration.current) return;
 
@@ -270,12 +283,7 @@ export function Library({
 
         setLoadingMore(true);
 
-        const resp = await api.libraryBrowse(deviceId, {
-            account: server.account,
-            location: frame.location,
-            type: frame.type,
-            start: entries.length + 1,
-        });
+        const resp = await browsePage(api, deviceId, server.account, frame, entries);
 
         if (generation !== browseGeneration.current) return;
 
@@ -286,12 +294,12 @@ export function Library({
 
         // A page that comes back empty would otherwise leave the button
         // offering a next page forever, so trust the page over the count.
-        setTotalItems(page.length === 0 ? entries.length : (resp.data?.totalItems || 0));
+        setTotalItems(pageTotal(resp.data || {}, entries.length));
         setEntries(current => [...current, ...page]);
     }
 
     async function browseEntry(entry) {
-        const newFrame = { label: entry.name, location: entry.location, type: entry.type };
+        const newFrame = libraryFrame(entry);
         setNavStack(s => [...s, newFrame]);
         await browseLevel(server.account, entry.location, entry.type);
     }
@@ -309,17 +317,13 @@ export function Library({
         // next/previous and auto-advance work, instead of stopping after one item.
         const selectedDeviceId = deviceId;
         const selectedServer = server;
-        if (!selectedDeviceId || !selectedServer) return;
+        if (!selectedDeviceId || !selectedServer || selectedServer.epoch !== epoch ||
+            selectedServer.physicalId !== physicalId || selectedServer.deviceId !== deviceId) return;
         onPlaybackRequest?.({
             deviceId: selectedDeviceId,
             action: 'library',
             readbackDelays: commandReadbackDelays,
-            invoke: () => api.libraryPlayChecked(selectedDeviceId, {
-                account: selectedServer.account,
-                location: entry.location,
-                type: entry.type || 'track',
-                name: entry.name,
-            }),
+            invoke: () => api.libraryPlayChecked(selectedDeviceId, libraryItem(selectedServer.account, entry)),
             expected: {
                 source: 'STORED_MUSIC',
                 sourceAccount: selectedServer.account,
@@ -337,24 +341,12 @@ export function Library({
     function savePresetFor(entry, slot) {
         const account = server?.account;
 
-        if (!deviceId || server?.deviceId !== deviceId || server?.physicalId !== physicalId ||
+        if (!deviceId || server?.deviceId !== deviceId || server?.physicalId !== physicalId || server?.epoch !== epoch ||
             !account || !entry?.location) {
             return Promise.reject(new Error('Reopen the media server before saving this preset.'));
         }
 
-        return verifyPresetEdit({
-            api,
-            ...target,
-            slot,
-            content: {
-                source: 'STORED_MUSIC',
-                sourceAccount: account,
-                location: entry.location,
-                type: entry.isDir ? '' : (entry.type || 'track'),
-                itemName: entry.name,
-            },
-            expected: presetList.find(p => p.ID === slot)?.ContentItem ?? null,
-        });
+        return saveLibraryPreset(api, target, account, entry, slot, presetList);
     }
 
     // The slot this row already occupies, if any, so the star can say so.

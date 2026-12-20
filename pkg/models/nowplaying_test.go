@@ -619,3 +619,16 @@ func TestNowPlayingDevicePolls(t *testing.T) {
 		})
 	}
 }
+
+func TestStoredMusicOptionalMetadataAndInvalidSource(t *testing.T) {
+	var now NowPlaying
+	for _, source := range []string{"STORED_MUSIC", "INVALID_SOURCE"} {
+		raw := `<nowPlaying source="` + source + `"><ContentItem source="STORED_MUSIC" sourceAccount="disk/0" location="opaque"/><mediaItemContainer/><playStatus>PLAY_STATE</playStatus></nowPlaying>`
+		if err := xml.Unmarshal([]byte(raw), &now); err != nil {
+			t.Fatal(err)
+		}
+		if now.Source != source || now.ContentItem == nil || now.ContentItem.Location != "opaque" || now.ContentItem.Type != "" {
+			t.Fatalf("lost source or optional metadata: %+v", now)
+		}
+	}
+}

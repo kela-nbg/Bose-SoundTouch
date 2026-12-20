@@ -663,3 +663,66 @@ test('individual member volume follows role swaps and discards a late member rea
     assert.deepEqual(v.reads, ['b']);
     assert.equal(v.update(project(bound, [], [])[1].target).enabled, false);
 });
+
+function storedHarness(t, grouped = false) {
+    const state = radioHarness(t, {}, grouped);
+    const status = state.device.target.status;
+    status.nowPlaying = { Source: 'STORED_MUSIC', PlayStatus: 'PLAY_STATE', Track: 'One',
+        SkipPreviousEnabled: true, SkipEnabled: true, Time: { Position: 30 } };
+    state.navigate('library');
+    return state;
+}
+
+test('explicit stored skips release on acceptance and observe restart separately from track change', async t => {
+    const state = storedHarness(t);
+    const status = state.device.target.status;
+    await state.run('previous');
+    assert.match(state.controller.text, /Previous accepted/);
+    assert.equal(state.controller.isBusy(), false);
+    status.nowPlaying = { ...status.nowPlaying, Time: { Position: 0 } };
+    status.nowPlayingRevision++;
+    state.navigate('library');
+    assert.match(state.controller.text, /position reset/);
+    await state.run('previous');
+    status.nowPlaying = { ...status.nowPlaying, Track: 'Earlier' };
+    status.nowPlayingRevision++;
+    state.navigate('library');
+    assert.equal(state.controller.text, 'Track changed.');
+    await state.run('next');
+    await state.run('next');
+    assert.deepEqual(state.keys.map(([, key]) => key), ['PREV_TRACK', 'PREV_TRACK', 'NEXT_TRACK', 'NEXT_TRACK']);
+    assert.equal(api.deviceNowPlaying.mock.callCount(), 0);
+});
+
+for (const reason of ['hardware', 'epoch', 'group', 'zone']) {
+    test('stored skip rejects changed ' + reason, async t => {
+        const state = storedHarness(t, reason === 'group');
+        const { controller, device } = state;
+        state.verified = reason !== 'zone';
+        controller.run(device.transport, 'next', controller.actions.next, device.id);
+        if (reason === 'epoch') device.target.status.epoch++;
+        if (reason === 'hardware') device.target.hardwareId = 'wrong';
+        await flush();
+        assert.deepEqual(state.keys, []);
+    });
+}
+
+test('uncertain stored skip never retries', async t => {
+    const state = storedHarness(t);
+    api.keyChecked.mock.mockImplementation(async () => { throw new Error('timeout'); });
+    await state.run('next');
+    assert.equal(api.keyChecked.mock.callCount(), 1);
+    assert.equal(state.controller.text, 'Skip unverified.');
+});
+
+test('Spotify retains the discrete skip verification window', async t => {
+    const state = radioHarness(t);
+    state.device.target.status.nowPlaying = {
+        Source: 'SPOTIFY', TrackID: 'before', PlayStatus: 'PLAY_STATE', SkipEnabled: true,
+    };
+    state.navigate('detail');
+    await state.run('next');
+    assert.equal(state.controller.isBusy(), true);
+    assert.equal(state.controller.run(state.device.transport, 'next', state.controller.actions.next, 'b'), false);
+    assert.deepEqual(state.keys, [['b', 'NEXT_TRACK']]);
+});

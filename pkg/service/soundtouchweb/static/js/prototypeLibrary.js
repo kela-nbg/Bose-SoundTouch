@@ -1,5 +1,39 @@
-import { useEffect, useRef } from 'preact/hooks';
-import { useDiscreteCommand } from './discreteCommand.js';
+import { useEffect } from 'preact/hooks';
+import { useContentPlaybackCommand } from './components/ContentPlaybackCommand.js';
+import { verifyPresetEdit } from './presetMove.mjs';
+
+// Native Library controller operations shared by both views.
+export async function serverListing(api, id, refresh, target) {
+    const response = refresh
+        ? await api.libraryRefreshServers(id, target?.hardwareId, target?.status.epoch)
+        : await api.libraryServers(id);
+    const servers = refresh ? response?.data?.servers : response?.data;
+    return { servers: response?.success && Array.isArray(servers) ? servers : null, error: response?.error };
+}
+
+export const discoverServers = api => api.libraryDiscover(6);
+export const addServerAccount = (api, id, server, target) =>
+    api.libraryAddServer(id, { udn: server.udn, name: server.name }, target);
+export const removeServerAccount = (api, id, server, target) =>
+    api.libraryRemoveServer(id, server.udn + '/0', target);
+export const libraryFrame = entry => ({
+    label: entry.name || entry.udn, location: entry.location ?? '', type: entry.type ?? '',
+});
+export const browsePage = (api, id, account, { location, type }, entries) =>
+    api.libraryBrowse(id, { account, location, type, ...(entries && { start: entries.length + 1 }) });
+export const pageTotal = (data, offset) => data.entries?.length ? data.totalItems || 0 : offset;
+export const libraryItem = (account, entry) => ({
+    account, location: entry.location, type: entry.type || 'track', name: entry.name,
+});
+
+export function saveLibraryPreset(api, target, account, entry, slot, presets) {
+    return verifyPresetEdit({
+        api, ...target, slot,
+        content: { source: 'STORED_MUSIC', sourceAccount: account, location: entry.location,
+            type: entry.isDir ? '' : (entry.type || 'track'), itemName: entry.name },
+        expected: presets.find(p => p.ID === slot)?.ContentItem ?? null,
+    });
+}
 
 const timeout = 5000;
 
@@ -33,12 +67,12 @@ function hasLocation(entry) {
 
 export function libraryPlaybackReason(device) {
     const { target, transport, id } = device || {};
-    if (!target) return 'Playback requires an online, identified speaker.';
+    if (!target?.identity || !target.id || !target.hardwareId || !Number.isSafeInteger(target.status?.epoch) ||
+        target.status.epoch < 1 || !validStatus(target.status, target)) return 'Playback requires an online, identified speaker.';
     if (transport?.group) return 'Library playback is unavailable while grouped.';
-    if (transport?.cardId !== id || transport.identity !== target.identity) {
+    if (!transport || transport.cardId !== id || transport.identity !== target.identity) {
         return 'Playback requires a verified standalone speaker.';
     }
-    if (!Number.isSafeInteger(target.status.nowPlayingRevision)) return 'Playback verification is unavailable.';
     return '';
 }
 
@@ -51,17 +85,20 @@ function matchesSelection(now, item, folder) {
 
     const container = now.MediaItemContainer ?? content.MediaItemContainer;
     const parent = container?.ContentItem;
-    if (container && (!parent || parent.Source !== now.Source || parent.SourceAccount !== item.account ||
-        parent.Location !== folder.location || (parent.Type && parent.Type !== folder.type))) return false;
-    if (item.type === 'dir' && parent) return content.Type === 'track';
-    return content.Location === item.location && content.Type === item.type;
+    if (parent && ((parent.Source && parent.Source !== now.Source) ||
+        (parent.SourceAccount && parent.SourceAccount !== item.account) ||
+        (parent.Location && parent.Location !== folder.location) ||
+        (parent.Type && folder.type && parent.Type !== folder.type))) return false;
+    if (item.type === 'dir' && parent?.Location === item.location) return !content.Type || content.Type === 'track';
+    return content.Location === item.location && (!content.Type || content.Type === item.type);
 }
 
 function validStatus(status, target) {
     return status?.epoch === target.status.epoch && Number.isSafeInteger(status.revision) &&
         Number.isSafeInteger(status.nowPlayingRevision) &&
         (status.connectivity === 'online' || (!status.connectivity && status.isConnected === true)) &&
-        (!status.nowPlaying?.DeviceID || status.nowPlaying.DeviceID === target.hardwareId);
+        (!status.nowPlaying?.DeviceID || status.nowPlaying.DeviceID === target.hardwareId) &&
+        (!status.volume?.DeviceID || status.volume.DeviceID === target.hardwareId);
 }
 
 function freshStatus(status, target, previous) {
@@ -77,19 +114,8 @@ function playbackError(now) {
 // Keep the original command lifecycle mounted across route changes. Only expose
 // native matches to the hook's more permissive generic content matcher.
 export function LibraryPlayback({ request }) {
-    const started = useRef(false);
-    const { command, run } = useDiscreteCommand({
-        deviceId: request.deviceId,
-        targetIdentity: request.hardwareId,
-        currentTargetIdentity: request.current() ? request.hardwareId : null,
-        status: request.status(),
-        onStatusReadback: request.readback,
-    });
-    useEffect(() => {
-        if (started.current) return;
-        started.current = true;
-        run('library', request.invoke, request.expected);
-    }, [request]);
+    const { command } = useContentPlaybackCommand(request, request.status(),
+        request.current() ? request.targetIdentity : null, request.readback);
     useEffect(() => {
         if (command) queueMicrotask(() => request.report(command));
     }, [command, request]);
@@ -115,11 +141,13 @@ export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
         return peer?.hardwareId && peer.hardwareId !== known.hardwareId ? peer : null;
     }
 
+    const sameReadTarget = (owner, target) => owner.readIdentity === target?.identity &&
+        owner.hardwareId === target?.hardwareId && owner.id === target?.id && owner.epoch === target?.status?.epoch;
     const current = owner => {
         const device = getDevice();
         return session === owner && device?.id === owner.cardId &&
             device.target?.identity === owner.identity && device.reach === owner.reach &&
-            readTarget(device)?.identity === owner.readIdentity;
+            sameReadTarget(owner, readTarget(device));
     };
     const update = (owner, fields) => {
         Object.assign(owner, fields);
@@ -134,14 +162,17 @@ export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
         const target = readTarget(device);
         const identity = device.target?.identity;
         if (session?.cardId === device.id && session.identity === identity &&
-            session.reach === device.reach && session.readIdentity === target?.identity) {
+            session.reach === device.reach && sameReadTarget(session, target)) {
             const feedback = session.feedback;
             if (feedback && feedback.request === session.request && feedback.message === session.message &&
                 !libraryPlaybackReason(device) && target.hardwareId === session.hardwareId &&
                 target.id === session.id && target.status.epoch === feedback.status.epoch &&
                 freshStatus(target.status, target, feedback.status)) {
                 const matches = matchesSelection(target.status.nowPlaying, feedback.item, feedback.folder);
-                if (matches !== feedback.confirmed) {
+                if (feedback.confirmed && playbackError(target.status.nowPlaying)) {
+                    session.message = 'Library playback failed. ' + target.status.nowPlaying.Source;
+                    session.feedback = { ...feedback, status: target.status, message: session.message, confirmed: false };
+                } else if (matches !== feedback.confirmed) {
                     // A later native event can supersede a source failure, or
                     // invalidate an earlier success. Never erase a write refusal.
                     session.message = matches ? 'Playback confirmed.' : undefined;
@@ -152,35 +183,44 @@ export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
             return;
         }
         const previous = session?.cardId === device.id ? session : null;
-        if (!identity || !previous?.identity) navigation ??= previous?.navigation;
+        navigation ??= previous?.navigation;
+        const changed = identity && previous?.identity && !sameReadTarget(previous, target);
         // Old browser history may contain raw CDS IDs from the retired player.
-        if (navigation?.udn && (!navigation.nativeIdentity || (identity && navigation.nativeIdentity !== identity))) {
+        if (navigation?.udn && (changed || !navigation.nativeIdentity || (identity && navigation.nativeIdentity !== identity))) {
             navigation = { udn: navigation.udn, stack: [] };
         }
         const key = JSON.stringify(navigation);
         const saved = [previous?.loaded, previous?.saved].find(snapshot => snapshot && snapshot.key === key);
         session = { cardId: device.id, identity, reach: device.reach, readIdentity: target?.identity,
-            id: target?.id, hardwareId: target?.hardwareId, relay: Boolean(target && !identity), servers: [], stack: [], entries: [],
+            epoch: target?.status?.epoch, id: target?.id, hardwareId: target?.hardwareId, relay: Boolean(target && !identity), servers: [], stack: [], entries: [],
             total: 0, filter: '', navigation, autoOpen: !navigation, saved: identity ? null : saved };
+        if (previous && (!target || saved)) session.servers = previous.servers;
+        if (saved && identity) {
+            Object.assign(session, { saved, cached: true, server: previous.server, stack: navigation.stack,
+                entries: saved.entries, total: saved.entries.length });
+        }
         if (target) refresh(false);
         else resetView(session);
     }
 
     async function refresh(explicit) {
         const owner = session;
-        if (!owner?.readIdentity || !current(owner) || owner.refreshing) return;
+        if (!owner?.readIdentity || !current(owner) || owner.refreshing ||
+            (explicit && !owner.relay && (operation || libraryPlaybackReason(getDevice())))) return;
         const request = {};
         if (owner.relay && owner.loaded?.key === JSON.stringify(owner.navigation)) owner.saved = owner.loaded;
-        update(owner, { request, found: [], refreshing: true, loading: false, message: '', error: '', entries: [], total: 0 });
+        update(owner, { request, listVerified: false, found: [], refreshing: true, loading: false, message: '', error: '',
+            ...(!owner.cached && { entries: [], total: 0 }) });
         // Only an explicit action on the owning speaker may notify sourcesUpdated.
         const notify = explicit && !owner.relay;
-        const response = await read(() => notify
-            ? api.libraryRefreshServers(owner.id, owner.hardwareId, getDevice().target.status.epoch)
-            : api.libraryServers(owner.id));
-        const listing = notify ? response?.data?.servers : response?.data;
+        const listing = (await read(() => serverListing(api, owner.id, notify, getDevice().target)))?.servers;
         if (!current(owner) || owner.request !== request) return;
 
-        if (!response?.success || !Array.isArray(listing)) {
+        if (!listing) {
+            if (owner.cached && owner.identity) {
+                update(owner, { refreshing: false, error: 'Could not load media servers. Try Refresh.' });
+                return;
+            }
             owner.servers = [];
             owner.refreshing = false;
             resetView(owner, owner.relay ? unavailable : 'Could not load media servers. Try Refresh.');
@@ -197,9 +237,10 @@ export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
         if (notify && JSON.stringify(servers) === JSON.stringify(owner.servers)) {
             owner.message = 'Serverliste unverändert.';
         }
-        const selected = servers.find(server => server.ready && server.udn === owner.navigation?.udn);
-        const auto = owner.autoOpen && servers.length === 1 && servers[0].ready ? servers[0] : null;
-        Object.assign(owner, { servers, refreshing: false, autoOpen: false, server: selected });
+        const selected = servers.find(server => readyServer(server) && server.udn === owner.navigation?.udn);
+        if (!owner.relay && !selected) owner.saved = null;
+        const auto = owner.autoOpen && servers.length === 1 && readyServer(servers[0]) ? servers[0] : null;
+        Object.assign(owner, { servers, listVerified: true, refreshing: false, autoOpen: false, server: selected });
         if (selected && !owner.navigation.stack.length) await selectServer(selected, true);
         else if (selected) await browse(owner, owner.navigation.stack);
         else if (auto) await selectServer(auto, true);
@@ -212,24 +253,25 @@ export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
         const saved = owner.saved?.key === JSON.stringify(navigation) ? owner.saved : null;
         const offline = !owner.identity;
         update(owner, { request: null,
-            server: server ?? (offline && navigation?.udn ? { udn: navigation.udn } : null),
+            server: server ?? (offline && navigation?.udn ?
+                owner.servers.find(s => s.udn === navigation.udn) || { udn: navigation.udn } : null),
             stack: offline ? navigation?.stack || [] : [],
             entries: saved?.entries || [], total: saved?.entries.length || 0,
             cached: Boolean(saved), loaded: null, filter: '', loading: false,
             error: error ?? (owner.reach === 'Offline' && (!owner.relay || navigation?.udn) ? unavailable
-                : navigation?.udn ? 'This media server is unavailable.' : '') });
+                : offline ? '' : navigation?.udn ? 'This media server is unavailable.' : '') });
     }
 
     function restore(navigation) {
         const owner = session;
-        if (!owner || !current(owner)) return;
+        if (!owner || !current(owner) || (!owner.listVerified && !owner.refreshing)) return;
         if (navigation?.udn && navigation.nativeIdentity !== owner.readIdentity) navigation = undefined;
         owner.navigation = navigation;
         owner.message = undefined;
         owner.autoOpen = false;
         if (owner.refreshing) return;
 
-        owner.server = owner.servers.find(server => server.ready && server.udn === navigation?.udn);
+        owner.server = owner.servers.find(server => readyServer(server) && server.udn === navigation?.udn);
         return owner.server ? browse(owner, navigation.stack) : resetView(owner);
     }
 
@@ -247,12 +289,10 @@ export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
         const entries = append ? owner.entries : [];
         const key = JSON.stringify(owner.navigation);
         const account = owner.server.udn + '/0';
-        update(owner, { request, stack, entries, cached: false, loading: true, error: '',
-            ...(!append && { total: 0, filter: '' }) });
-        const response = await read(() => api.libraryBrowse(owner.id, {
-            account, location: frame.location, type: frame.type,
-            ...(append && { start: entries.length + 1 }),
-        }));
+        const retained = !append && owner.cached && owner.saved?.key === key;
+        update(owner, { request, stack, entries: retained ? owner.saved.entries : entries, cached: Boolean(retained), loading: true, error: '',
+            ...(!append && { total: retained ? owner.saved.entries.length : 0, filter: '' }) });
+        const response = await read(() => browsePage(api, owner.id, account, frame, append ? entries : null));
         if (!current(owner) || owner.request !== request) return;
         if (!response?.success || !Array.isArray(response.data?.entries)) {
             if (owner.relay && !append) {
@@ -266,15 +306,15 @@ export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
         }
         const page = response.data.entries;
         const combined = [...entries, ...page];
-        update(owner, { loading: false, entries: combined, loaded: { key, entries: combined },
-            total: page.length ? Math.max(combined.length, response.data.totalItems || 0) : combined.length });
+        update(owner, { loading: false, cached: false, saved: null, entries: combined, loaded: { key, entries: combined },
+            total: Math.max(combined.length, pageTotal(response.data, entries.length)) });
     }
 
     function selectServer(server, replace) {
-        if (!session?.readIdentity || !current(session) || session.refreshing ||
-            !session.servers.includes(server) || !server.ready) return;
+        if (!session?.readIdentity || !session.listVerified || !current(session) || session.refreshing ||
+            !session.servers.includes(server) || !readyServer(server)) return;
         session.server = server;
-        return navigate(session, [{ label: server.name || server.udn, location: '', type: '' }], replace);
+        return navigate(session, [libraryFrame({ name: server.name || server.udn })], replace);
     }
 
     function showServers() {
@@ -284,20 +324,21 @@ export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
     }
 
     function navTo(index) {
-        if (!session?.server || !current(session) || session.refreshing || !session.stack[index]) return;
+        if (!session?.readIdentity || (!session.relay && !session.listVerified) || !session.server ||
+            !current(session) || session.refreshing || !session.stack[index]) return;
         return index === session.stack.length - 1 && session.server.ready ? browse(session, session.stack)
             : navigate(session, session.stack.slice(0, index + 1));
     }
 
     function openFolder(entry) {
-        if (!session?.server?.ready || !current(session) || session.refreshing || session.cached || !session.entries.includes(entry) ||
+        if (!session?.readIdentity || !session.server?.ready || !current(session) || session.refreshing || session.cached || !session.entries.includes(entry) ||
             !entry.isDir || !hasLocation(entry) ||
             (entry.sourceAccount && entry.sourceAccount !== session.server.udn + '/0')) return;
-        return navigate(session, [...session.stack, { label: entry.name, location: entry.location, type: entry.type }]);
+        return navigate(session, [...session.stack, libraryFrame(entry)]);
     }
 
     function loadMore() {
-        if (!session?.server?.ready || !current(session) || session.loading || session.refreshing ||
+        if (!session?.readIdentity || session.cached || !session.server?.ready || !current(session) || session.loading || session.refreshing ||
             session.entries.length >= session.total) return;
         return browse(session, session.stack, true);
     }
@@ -310,7 +351,7 @@ export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
         operation = true;
         update(owner, { found: [], message: 'Server werden gesucht…' });
         try {
-            const result = await api.libraryDiscover(6);
+            const result = await discoverServers(api);
             if (!current(owner) || owner.request !== request || owner.navigation !== navigation || owner.server) return;
             if (!result?.success || !Array.isArray(result.data)) throw new Error();
             const found = result.data.filter(s => s?.udn && !owner.servers.some(known => known.udn === s.udn));
@@ -323,22 +364,53 @@ export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
         }
     }
 
-    async function register(server, transportBusy) {
+    async function changeRegistration(server, transportBusy, remove) {
         const owner = session;
         const device = getDevice();
         const navigation = owner?.navigation;
-        const valid = () => owner?.identity && owner.navigation === navigation && current(owner) && !owner.server && !owner.refreshing &&
-            owner.found?.includes(server) && !libraryPlaybackReason(getDevice()) && !transportBusy();
+        const valid = () => owner?.identity && owner.listVerified && owner.navigation === navigation &&
+            current(owner) && !owner.server && !owner.refreshing &&
+            (remove ? owner.servers : owner.found)?.includes(server) && !libraryPlaybackReason(getDevice()) && !transportBusy();
         if (operation || !valid()) return;
         operation = true;
         onChange();
         try {
-            if (!await read(() => verifyTransport(device.id, device.transport)) || !valid()) return;
-            const result = await api.libraryAddServer(owner.id, { udn: server.udn, name: server.name }, device.target);
+            if (!await read(() => verifyTransport(device.id, device.transport)) || !valid()) {
+                if (current(owner) && !owner.server) update(owner, { message: 'Lautsprecher nicht bestätigt.' });
+                return;
+            }
+            const result = await (remove ? removeServerAccount : addServerAccount)(api, owner.id, server, device.target);
             if (!result?.success) throw new Error();
             if (current(owner) && !owner.server) await refresh(false);
         } catch {
-            if (current(owner) && !owner.server) update(owner, { message: 'Server konnte nicht hinzugefügt werden.' });
+            if (current(owner) && !owner.server) update(owner, { message: remove ? 'Entfernen nicht bestätigt.' : 'Server konnte nicht hinzugefügt werden.' });
+        } finally {
+            operation = false;
+            onChange();
+        }
+    }
+
+    async function savePreset(entry, slot, transportBusy) {
+        const owner = session;
+        const device = getDevice();
+        const target = device?.target;
+        const request = owner?.request;
+        const account = owner?.server?.udn + '/0';
+        const isCurrent = () => owner?.identity && current(owner) && owner.request === request &&
+            owner.listVerified && owner.server?.ready && !owner.cached && !owner.loading && !owner.refreshing &&
+            owner.entries.includes(entry) && hasLocation(entry) && (entry.isDir || entry.playable) &&
+            (!entry.sourceAccount || entry.sourceAccount === account) &&
+            !libraryPlaybackReason(getDevice()) && !transportBusy();
+        if (operation || !isCurrent()) throw new Error('Reopen the media server.');
+        const presets = target.status.presets?.Preset ?? [];
+        operation = true;
+        onChange();
+        try {
+            if (!await read(() => verifyTransport(device.id, device.transport)) || !isCurrent()) {
+                throw new Error('Preset target could not be verified.');
+            }
+            return await saveLibraryPreset(api, { deviceId: target.id, physicalId: target.hardwareId,
+                epoch: owner.epoch, isCurrent, onStatusReadback: acceptReadback }, account, entry, slot, presets);
         } finally {
             operation = false;
             onChange();
@@ -359,8 +431,8 @@ export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
     async function select(entry, transportBusy) {
         const owner = session;
         const device = getDevice();
-        if (operation || !owner?.identity || !owner.server?.ready || !current(owner) || owner.refreshing || owner.loading ||
-            !hasLocation(entry) ||
+        if (operation || !owner?.identity || owner.cached || !owner.listVerified || !owner.server?.ready ||
+            !current(owner) || owner.refreshing || owner.loading || !hasLocation(entry) ||
             libraryPlaybackReason(device) || transportBusy()) return;
 
         const { target, transport } = device;
@@ -369,8 +441,7 @@ export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
         const sameView = () => current(owner) && owner.navigation === navigation;
         const sameSpeaker = () => sameView() && !libraryPlaybackReason(getDevice());
         const canDispatch = () => sameSpeaker() && owner.request === request && !transportBusy();
-        const item = { account: owner.server.udn + '/0', location: entry.location,
-            type: entry.type || 'track', name: entry.name };
+        const item = libraryItem(owner.server.udn + '/0', entry);
         if (entry.sourceAccount && entry.sourceAccount !== item.account) return;
 
         operation = true;
@@ -398,7 +469,7 @@ export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
             }
             await new Promise(resolve => {
                 playback = {
-                    key, deviceId: target.id, hardwareId: target.hardwareId, current: valid,
+                    key, action: 'library', deviceId: target.id, targetIdentity: target.hardwareId, current: valid,
                     expected: { source: 'STORED_MUSIC', sourceAccount: item.account,
                         location: item.type === 'dir' ? '' : item.location },
                     async invoke() {
@@ -462,7 +533,10 @@ export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
         }
     }
 
-    return { playback: () => playback, sync, restore, discover, register, playFolder, refresh: () => refresh(true), openServer: server => selectServer(server, false), showServers, navTo, openFolder, loadMore, play,
+    return { playback: () => playback, sync, restore, discover, savePreset,
+        register: (server, busy) => changeRegistration(server, busy, false),
+        remove: (server, busy) => changeRegistration(server, busy, true),
+        playFolder, refresh: () => refresh(true), openServer: server => selectServer(server, false), showServers, navTo, openFolder, loadMore, play,
         setFilter: filter => { if (session) update(session, { filter }); },
         state: () => session, busy: () => operation };
 }

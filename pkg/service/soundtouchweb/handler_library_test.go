@@ -1247,3 +1247,37 @@ func TestLibraryNativeFolderReadback(t *testing.T) {
 		t.Fatalf("native readback: %s", readback.Body.String())
 	}
 }
+
+func TestLibraryRemovalRejectsReboundTarget(t *testing.T) {
+	speaker := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("stale removal contacted the replacement speaker")
+	}))
+	defer speaker.Close()
+
+	app := newLibraryTestApp(speaker.URL)
+	req := withChiParams(httptest.NewRequest(http.MethodDelete, "/", nil), map[string]string{
+		"id": "lib-device", "account": "disk%2F0",
+	})
+	req.Header.Set(settingsTargetHeader, "PREVIOUS")
+	req.Header.Set("X-Library-Epoch", "1")
+	w := httptest.NewRecorder()
+	app.HandleRemoveLibraryServer(w, req)
+	if w.Code != http.StatusConflict {
+		t.Fatalf("stale removal returned %d", w.Code)
+	}
+}
+
+func TestLibraryRegistrationWithoutImplicitRefresh(t *testing.T) {
+	speaker, captured := setupSpeakerMock(t, map[string]string{
+		"/setMusicServiceAccount": `<status>/setMusicServiceAccount</status>`,
+		"/notification":           `<status>/notification</status>`,
+	})
+	defer speaker.Close()
+
+	app := newLibraryTestApp(speaker.URL)
+	device, _ := app.GetDevice("lib-device")
+	refreshed, err := app.addLibraryAccount(device, "disk/0", "DiskStation", false)
+	if err != nil || refreshed || captured["/setMusicServiceAccount"] == "" || captured["/notification"] != "" {
+		t.Fatalf("unexpected registration: refreshed=%v err=%v requests=%v", refreshed, err, captured)
+	}
+}
