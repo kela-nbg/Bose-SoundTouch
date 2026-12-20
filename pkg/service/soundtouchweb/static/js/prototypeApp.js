@@ -7,7 +7,7 @@ import {
     radioProviderLinks, radioProviders,
 } from './prototypeRadio.js';
 import { DeviceLibrary } from './components/Library.js';
-import { createPrototypeLibrary, libraryPlaybackReason } from './prototypeLibrary.js';
+import { createPrototypeLibrary, libraryPlaybackReason, LibraryPlayback } from './prototypeLibrary.js';
 import { SourceIcon } from './sourceIcons.js';
 import { mergeDevicesSnapshot, mergeStatusUpdate } from './app.js';
 import { artworkURL, devices as cards, readPrototypeConfig, sources as baseSources, startPrototypeLiveState } from './prototypeData.js';
@@ -67,7 +67,7 @@ function Playback({ device }) {
             ${artist && html`<div class="at-muted">${artist}</div>`}
             ${album && html`<div class="at-muted">${album}</div>`}
             ${station && station !== title && html`<div class="at-muted">${station}</div>`}
-            ${source && source !== 'STANDBY' && source !== 'INVALID_SOURCE' && html`<div class="at-source">
+            ${source && source !== 'STANDBY' && html`<div class="at-source">
                 <${SourceIcon} source=${source} className="at-icon" />${sourceName}
             </div>`}
             ${status && status !== title && html`<div class="at-muted">${status}</div>`}
@@ -446,11 +446,13 @@ function Prototype() {
     };
     const route = resolveRoute(location.hash, devices, sources);
     const transportBusy = () => sourceState?.busy || Object.values(transports).some(controller => controller.isBusy());
+    const playback = library.playback();
     const radioView = radio.state();
     const missingDevice = route.level === 0 &&
         location.hash.startsWith('#/devices/');
 
     return html`<div class="at-preview" data-level=${route.level || undefined} lang="de">
+        ${playback && html`<${LibraryPlayback} key=${playback.key} request=${playback} />`}
         <main class="at-shell" id="at-page" tabindex="-1" onScrollCapture=${route.source?.id === 'library' ? recordScroll : undefined}>
             ${route.level > 0 && html`<a class="at-back" href=${route.back}>
                 ← ${route.level === 1 ? 'AfterTouch' : route.device.name}

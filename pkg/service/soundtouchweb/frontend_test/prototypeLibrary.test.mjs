@@ -1,8 +1,39 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import { createPrototypeLibrary, filterLibraryEntries, libraryPlaybackReason } from '../static/js/prototypeLibrary.js';
 import { createLibraryHistory, libraryDeviceId, sourcePath } from '../static/js/prototypeNavigation.mjs';
+import { registerHooks } from 'node:module';
+import { api } from '../static/js/api.js';
+
+const hooks = registerHooks({
+    resolve(name, context, next) {
+        const file = { preact: 'preact.module.js', 'preact/hooks': 'preact-hooks.module.js', htm: 'htm.module.js' }[name];
+        return next(file ? new URL('../static/lib/' + file, import.meta.url).href : name, context);
+    },
+});
+const { h, render, options } = await import('../static/lib/preact.module.js');
+const { createPrototypeLibrary, filterLibraryEntries, libraryPlaybackReason, LibraryPlayback } =
+    await import('../static/js/prototypeLibrary.js');
+hooks.deregister();
+
+let timers;
+test.beforeEach(t => {
+    timers = t.mock.timers;
+    timers.enable({ apis: ['setTimeout', 'Date'] });
+    t.mock.method(api, 'deviceNowPlaying', () => { throw new Error('Unexpected read'); });
+    const original = options.requestAnimationFrame;
+    options.requestAnimationFrame = callback => callback();
+    t.after(() => { options.requestAnimationFrame = original; });
+});
+
+async function settle(pending) {
+    await tick();
+    for (const delay of [2000, 3000, 5000]) {
+        timers.tick(delay);
+        await tick();
+    }
+    return pending;
+}
 
 const disk = { udn: 'disk', name: 'DiskStation', ready: true, registered: true };
 const other = { udn: 'other', name: 'Other', ready: true, registered: true };
@@ -17,7 +48,7 @@ function speaker(id = 'one', epoch = 1) {
     return {
         id,
         target: { id: id + '%3A123', hardwareId: id.toUpperCase(), identity: id + epoch,
-            status: { epoch, nowPlayingRevision: 10 } },
+            status: { epoch, revision: 10, connectivity: 'online', nowPlayingRevision: 10 } },
         transport: { cardId: id, identity: id + epoch },
     };
 }
@@ -30,7 +61,8 @@ function fixture(overrides = {}, onNavigate) {
         info: { device_id: 'ONE' },
         status: { epoch: 1, revision: 12, nowPlayingRevision: 11, connectivity: 'online',
             nowPlaying: { DeviceID: 'ONE', Source: 'STORED_MUSIC', PlayStatus: 'PLAY_STATE',
-                ContentItem: { SourceAccount: 'disk/0', Location: track.location } },
+                ContentItem: { Type: 'track', SourceAccount: 'disk/0', Location: track.location } },
+            webSocketConnected: true,
             ...changes },
     });
     const endpoints = {
@@ -49,21 +81,28 @@ function fixture(overrides = {}, onNavigate) {
         calls.push([name, ...args]);
         return endpoints[name](...args);
     };
+    const root = { childNodes: [] };
+    api.deviceNowPlaying.mock.mockImplementation(call('nowPlaying'));
+    function draw() {
+        const request = library.playback();
+        render(request ? h(LibraryPlayback, { key: request.key, request }) : null, root);
+    }
     const library = createPrototypeLibrary({
         api: { libraryDiscover: call('discover'), libraryAddServer: call('add'), libraryServers: call('servers'), libraryRefreshServers: call('refresh'), libraryBrowse: call('browse'),
-            libraryPlayChecked: call('play'), deviceNowPlaying: call('nowPlaying') },
+            libraryPlayChecked: call('play') },
         getDevice: () => device,
         getRelay: () => relay,
         verifyTransport: call('zone'),
         acceptReadback: (...args) => calls.push(['accept', ...args]),
-        onChange() {},
+        onChange: draw,
         onNavigate,
     });
-    const set = (next, navigation) => { device = next; library.sync(device, navigation); };
+    const set = (next, navigation) => { device = next; library.sync(device, navigation); draw(); };
     const start = async () => { set(device); await tick(); };
     const setRelay = next => { relay = next?.target; library.sync(device); };
     return { library, setRelay, state: library.state, start, set, calls, endpoints, reply,
-        play: (item = track, busy = () => false) => library.play(item, busy) };
+        begin: (item = track) => library.play(item, () => false),
+        play: (item = track, busy = () => false) => settle(library.play(item, busy)) };
 }
 
 test('T01 device route and physical read target stay separate', async () => {
@@ -260,12 +299,12 @@ test('T11 explicit media play sends one guarded request and confirms newer readb
     const zone = deferred();
     const f = fixture({ zone: () => zone.promise });
     await f.start();
-    const pending = f.play();
-    await f.play();
+    const pending = f.begin();
+    await f.begin();
     assert.equal(f.library.busy(), true);
     assert.equal(f.calls.filter(([name]) => name === 'zone').length, 1);
     zone.resolve(true);
-    await pending;
+    await settle(pending);
     assert.deepEqual(f.calls.find(([name]) => name === 'play'), ['play', 'one%3A123', {
         account: 'disk/0', location: track.location, type: 'track', name: track.name,
     }, speaker().target]);
@@ -305,7 +344,7 @@ test('T13 zone refusal, navigation, or target change during preflight blocks dis
         const zone = deferred();
         const f = fixture({ zone: () => zone.promise });
         await f.start();
-        const pending = f.play();
+        const pending = f.begin();
         if (change === 'folder') await f.library.openFolder(folder);
         if (change === 'leave') f.set(null);
         if (change === 'epoch') f.set(speaker('one', 2));
@@ -438,7 +477,7 @@ test('T20 definitive refusal skips readback; ambiguous failure gets one readback
         await f.play();
         assert.equal(f.calls.filter(([name]) => name === 'play').length, 1);
         assert.equal(f.calls.filter(([name]) => name === 'nowPlaying').length, definitive ? 0 : 1);
-        assert.equal(f.state().message, definitive ? 'Playback request rejected.' : 'Playback confirmed.');
+        assert.equal(f.state().message, definitive ? 'Library playback failed. request failed' : 'Playback confirmed.');
     }
 });
 
@@ -447,7 +486,11 @@ test('T14/T20 stale revision, wrong epoch, hardware, account, location and missi
     await f.start();
     const baseline = f.reply();
     for (const change of [
-        f.reply({ nowPlaying: { ...baseline.data.status.nowPlaying, Source: 'INVALID_SOURCE' } }),
+        f.reply({ connectivity: 'offline' }),
+        ...[{ DeviceID: 'TWO' }, { Source: 'TUNEIN' }, { SourceAccount: 'other/0' },
+            { PlayStatus: 'PAUSE_STATE' }, { Track: track.name, ContentItem: null },
+            { ContentItem: { ...baseline.data.status.nowPlaying.ContentItem, Type: 'playlist' } },
+        ].map(fields => f.reply({ nowPlaying: { ...baseline.data.status.nowPlaying, ...fields } })),
         f.reply({ nowPlayingRevision: 10 }), f.reply({ epoch: 2 }),
         { ...baseline, data: { ...baseline.data, info: { device_id: 'TWO' } } },
         f.reply({ nowPlaying: { ...baseline.data.status.nowPlaying, ContentItem: { SourceAccount: 'other/0', Location: track.location } } }),
@@ -456,38 +499,136 @@ test('T14/T20 stale revision, wrong epoch, hardware, account, location and missi
     ]) {
         f.endpoints.nowPlaying = () => change;
         await f.play();
-        assert.equal(f.state().message, 'Playback unverified.');
+        assert.match(f.state().message, /Playback unverified|Library playback failed/);
     }
     assert.ok(!f.calls.some(([name]) => name === 'accept'));
+});
+
+test('one write, readbacks only at 2/5/10 seconds, no replay after unverified settlement', async () => {
+    const times = [];
+    const f = fixture({ nowPlaying: () => { times.push(Date.now()); return null; } });
+    await f.start();
+    const pending = f.begin();
+    await tick();
+    for (const delay of [1999, 1, 2999, 1, 4999, 1, 60000]) {
+        timers.tick(delay);
+        await tick();
+    }
+    await pending;
+    assert.deepEqual(times, [2000, 5000, 10000]);
+    assert.match(f.state().message, /^Playback unverified/);
+    assert.equal(f.calls.filter(([name]) => name === 'play').length, 1);
+    assert.equal(f.library.busy(), false);
+});
+
+test('native events survive failed reads, but a newer source switch revokes the match', async () => {
+    for (const switched of [false, true]) {
+        const f = fixture({ nowPlaying: () => null });
+        await f.start();
+        const pending = f.begin();
+        await tick();
+        const device = speaker();
+        device.target.status = f.reply().data.status;
+        f.set(device);
+        await tick();
+        assert.equal(f.state().message, 'Confirming playback…');
+        if (switched) {
+            device.target.status = f.reply({ revision: 13, nowPlayingRevision: 12,
+                nowPlaying: { Source: 'AUX', Track: track.name, PlayStatus: 'PLAY_STATE' } }).data.status;
+            f.set(device);
+        }
+        await settle(pending);
+        assert.equal(f.state().message, switched ? 'Playback unverified.' : 'Playback confirmed.');
+        assert.equal(f.calls.filter(([name]) => name === 'play').length, 1);
+    }
+});
+
+test('INVALID_SOURCE with retained item and title is a real failure', async () => {
+    const f = fixture();
+    await f.start();
+    const response = f.reply();
+    Object.assign(response.data.status.nowPlaying, { Track: track.name, Source: 'INVALID_SOURCE' });
+    f.endpoints.nowPlaying = () => response;
+    await f.play();
+    assert.match(f.state().message, /^Library playback failed/);
+    assert.equal(f.calls.filter(([name]) => name === 'nowPlaying').length, 1);
+    assert.equal(f.calls.at(-1)[2].nowPlaying.Source, 'INVALID_SOURCE');
+
+    const device = speaker();
+    const event = (revision, fields) => {
+        device.target.status = f.reply({ revision, nowPlayingRevision: revision,
+            nowPlaying: { ...f.reply().data.status.nowPlaying, ...fields } }).data.status;
+        f.set(device);
+    };
+    event(13, { Track: track.name, ContentItem: null });
+    assert.match(f.state().message, /^Library playback failed/);
+    event(14, {});
+    assert.equal(f.state().message, 'Playback confirmed.');
+    event(15, { Source: 'AUX' });
+    assert.equal(f.state().message, undefined);
+    assert.equal(f.calls.filter(([name]) => name === 'play').length, 1);
+});
+
+test('a matching track under a different native parent cannot confirm', async () => {
+    const f = fixture();
+    await f.start();
+    await f.library.openFolder(folder);
+    const response = f.reply();
+    const parent = { Source: 'STORED_MUSIC', SourceAccount: 'disk/0', Type: 'dir', Location: 'wrong' };
+    response.data.status.nowPlaying.MediaItemContainer = { ContentItem: parent };
+    f.endpoints.nowPlaying = () => response;
+    await f.play();
+    assert.match(f.state().message, /^Playback unverified/);
+    parent.Location = folder.location;
+    await f.play();
+    assert.equal(f.state().message, 'Playback confirmed.');
 });
 
 test('T16/T20 leave during readback: no stale merge, no retry and no overlapping selection', async () => {
     const readback = deferred();
     const f = fixture({ nowPlaying: () => readback.promise });
     await f.start();
-    const pending = f.play();
+    const pending = f.begin();
     await tick();
+    timers.tick(2000);
+    await f.begin();
     f.set(null);
     f.set(speaker());
     await tick();
-    await f.play();
     readback.resolve(f.reply());
-    await pending;
+    await settle(pending);
     assert.equal(f.calls.filter(([name]) => name === 'play').length, 1);
     assert.ok(!f.calls.some(([name]) => name === 'accept'));
     assert.equal(f.state().message, undefined);
+});
+
+test('an older generation cannot confirm a later selection after the last deadline', async () => {
+    const late = deferred();
+    const f = fixture();
+    await f.start();
+    let reads = 0;
+    f.endpoints.nowPlaying = () => ++reads === 1 ? late.promise : null;
+    await f.play();
+    const next = f.begin();
+    await tick();
+    late.resolve(f.reply());
+    await settle(next);
+    assert.match(f.state().message, /^Playback unverified/);
+    assert.equal(f.calls.filter(([name]) => name === 'play').length, 2);
+    assert.ok(!f.calls.some(([name]) => name === 'accept'));
 });
 
 test('T17/T20 folder traversal during readback discards the old playback result', async () => {
     const readback = deferred();
     const f = fixture({ nowPlaying: () => readback.promise });
     await f.start();
-    const pending = f.play();
+    const pending = f.begin();
     await tick();
+    timers.tick(2000);
     assert.equal(f.calls.at(-1)[0], 'nowPlaying');
     await f.library.openFolder(folder);
     readback.resolve(f.reply());
-    await pending;
+    await settle(pending);
     assert.equal(f.state().stack.at(-1).location, folder.location);
     assert.equal(f.state().message, undefined);
     assert.ok(!f.calls.some(([name]) => name === 'accept'));
@@ -566,12 +707,12 @@ test('open folder uses its native token and a matching NowPlaying parent, withou
         };
         return response;
     };
-    await f.library.playFolder(frame, () => false);
+    await settle(f.library.playFolder(frame, () => false));
     assert.deepEqual(f.calls.find(([name]) => name === 'play'), ['play', speaker().target.id,
         { account: 'disk/0', location: folder.location, type: 'dir', name: folder.name }, speaker().target]);
     assert.equal(f.state().message, 'Playback confirmed.');
     await f.library.navTo(0);
-    await f.library.playFolder(frame, () => false);
+    await settle(f.library.playFolder(frame, () => false));
     assert.equal(f.calls.filter(([name]) => name === 'play').length, 1);
 });
 

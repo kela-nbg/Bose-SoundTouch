@@ -80,9 +80,13 @@ test('folder control selects only the current speaker’s open folder', () => {
     assert.equal(actionsFor(device, browser), null);
 });
 
-test('INVALID_SOURCE alone does not render a playback error', () => {
-    const device = { id: 'a', name: 'Room', playback: { source: 'INVALID_SOURCE', title: 'Song', playStatus: 'PLAY_STATE' } };
+test('INVALID_SOURCE remains visible alongside retained track metadata', () => {
+    const device = { id: 'a', name: 'Room', playback: { source: 'INVALID_SOURCE', title: 'Song',
+        artist: 'Original artist', album: 'Original album' } };
     const [playback] = project(device, { isGroupBusy: () => false });
     assert.ok(nodes(playback).includes('Song'));
-    assert.ok(!nodes(playback).some(node => node?.props?.class === 'at-source'));
+    assert.ok(nodes(playback).includes('INVALID_SOURCE'));
+    assert.ok(nodes(playback).includes('Original artist'));
+    assert.ok(nodes(playback).includes('Original album'));
+    assert.ok(!nodes(playback).includes('Läuft'));
 });

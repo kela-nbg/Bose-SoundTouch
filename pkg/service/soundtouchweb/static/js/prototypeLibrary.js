@@ -1,3 +1,6 @@
+import { useEffect, useRef } from 'preact/hooks';
+import { useDiscreteCommand } from './discreteCommand.js';
+
 const timeout = 5000;
 
 async function read(request) {
@@ -39,21 +42,58 @@ export function libraryPlaybackReason(device) {
     return '';
 }
 
-function confirmsPlayback(response, target, revision, item) {
-    const { info, status } = response?.data || {};
-    const now = status?.nowPlaying;
+function matchesSelection(now, item, folder) {
     const content = now?.ContentItem;
-    const parent = (now?.MediaItemContainer ?? content?.MediaItemContainer)?.ContentItem;
-    return response?.success === true && info?.device_id === target.hardwareId &&
-        status?.epoch === target.status.epoch && Number.isSafeInteger(status.revision) &&
+    if (now?.PlayStatus !== 'PLAY_STATE' || now.Source !== 'STORED_MUSIC' ||
+        !content?.Location || (content.Source && content.Source !== now.Source) ||
+        (now.SourceAccount && now.SourceAccount !== item.account) ||
+        (content.SourceAccount || now.SourceAccount) !== item.account) return false;
+
+    const container = now.MediaItemContainer ?? content.MediaItemContainer;
+    const parent = container?.ContentItem;
+    if (container && (!parent || parent.Source !== now.Source || parent.SourceAccount !== item.account ||
+        parent.Location !== folder.location || (parent.Type && parent.Type !== folder.type))) return false;
+    if (item.type === 'dir' && parent) return content.Type === 'track';
+    return content.Location === item.location && content.Type === item.type;
+}
+
+function validStatus(status, target) {
+    return status?.epoch === target.status.epoch && Number.isSafeInteger(status.revision) &&
+        Number.isSafeInteger(status.nowPlayingRevision) &&
         (status.connectivity === 'online' || (!status.connectivity && status.isConnected === true)) &&
-        Number.isSafeInteger(status.nowPlayingRevision) && status.nowPlayingRevision > revision &&
-        (!now?.DeviceID || now.DeviceID === target.hardwareId) && now?.PlayStatus === 'PLAY_STATE' &&
-        now.Source === 'STORED_MUSIC' && (!content?.Source || content.Source === now.Source) &&
-        (content?.SourceAccount || now.SourceAccount) === item.account &&
-        ((content?.Location || now.StationLocation) === item.location ||
-            (item.type === 'dir' && parent?.Source === now.Source &&
-                parent.SourceAccount === item.account && parent.Location === item.location));
+        (!status.nowPlaying?.DeviceID || status.nowPlaying.DeviceID === target.hardwareId);
+}
+
+function freshStatus(status, target, previous) {
+    return validStatus(status, target) && status.revision > previous.revision &&
+        status.nowPlayingRevision > previous.nowPlayingRevision;
+}
+
+function playbackError(now) {
+    return now?.Source === 'INVALID_SOURCE' || now?.Source?.endsWith('_ERROR') ||
+        now?.PlayStatus === 'INVALID_PLAY_STATE';
+}
+
+// Keep the original command lifecycle mounted across route changes. Only expose
+// native matches to the hook's more permissive generic content matcher.
+export function LibraryPlayback({ request }) {
+    const started = useRef(false);
+    const { command, run } = useDiscreteCommand({
+        deviceId: request.deviceId,
+        targetIdentity: request.hardwareId,
+        currentTargetIdentity: request.current() ? request.hardwareId : null,
+        status: request.status(),
+        onStatusReadback: request.readback,
+    });
+    useEffect(() => {
+        if (started.current) return;
+        started.current = true;
+        run('library', request.invoke, request.expected);
+    }, [request]);
+    useEffect(() => {
+        if (command) queueMicrotask(() => request.report(command));
+    }, [command, request]);
+    return null;
 }
 
 const unavailable = 'Offline browsing is unavailable. The same ready server could not be verified on another speaker.';
@@ -63,6 +103,8 @@ export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
     verifyTransport, acceptReadback, onChange, onNavigate }) {
     let session;
     let operation = false;
+    let playback;
+    let generation = 0;
     const registrations = new Map();
 
     function readTarget(device) {
@@ -92,7 +134,23 @@ export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
         const target = readTarget(device);
         const identity = device.target?.identity;
         if (session?.cardId === device.id && session.identity === identity &&
-            session.reach === device.reach && session.readIdentity === target?.identity) return;
+            session.reach === device.reach && session.readIdentity === target?.identity) {
+            const feedback = session.feedback;
+            if (feedback && feedback.request === session.request && feedback.message === session.message &&
+                !libraryPlaybackReason(device) && target.hardwareId === session.hardwareId &&
+                target.id === session.id && target.status.epoch === feedback.status.epoch &&
+                freshStatus(target.status, target, feedback.status)) {
+                const matches = matchesSelection(target.status.nowPlaying, feedback.item, feedback.folder);
+                if (matches !== feedback.confirmed) {
+                    // A later native event can supersede a source failure, or
+                    // invalidate an earlier success. Never erase a write refusal.
+                    session.message = matches ? 'Playback confirmed.' : undefined;
+                    session.feedback = matches ? { ...feedback, status: target.status,
+                        message: session.message, confirmed: true } : undefined;
+                }
+            }
+            return;
+        }
         const previous = session?.cardId === device.id ? session : null;
         if (!identity || !previous?.identity) navigation ??= previous?.navigation;
         // Old browser history may contain raw CDS IDs from the retired player.
@@ -316,42 +374,95 @@ export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
         if (entry.sourceAccount && entry.sourceAccount !== item.account) return;
 
         operation = true;
-        let timer;
         try {
-            update(owner, { message: 'Checking speaker…' });
+            update(owner, { feedback: undefined, message: 'Checking speaker…' });
             if (!await read(() => verifyTransport(device.id, transport)) || !canDispatch()) {
                 if (sameView()) update(owner, { message: 'Playback cancelled. Target or folder could not be verified.' });
                 return;
             }
-            const revision = getDevice().target.status.nowPlayingRevision;
-            update(owner, { message: 'Starting playback…' });
-            timer = setTimeout(() => {
-                if (sameView()) update(owner, { message: 'Waiting for the playback request to finish…' });
-            }, timeout);
-            try {
-                await api.libraryPlayChecked(target.id, item, target);
-            } catch (error) {
-                if (error?.definitive) {
-                    if (sameView()) update(owner, { message: 'Playback request rejected.' });
-                    return;
-                }
-            } finally {
-                clearTimeout(timer);
+            const start = getDevice().target.status;
+            const folder = owner.stack.at(-1);
+            const key = ++generation;
+            const valid = () => playback?.key === key && sameSpeaker() && owner.request === request &&
+                getDevice().target.id === target.id && getDevice().target.hardwareId === target.hardwareId &&
+                getDevice().target.status.epoch === start.epoch;
+            let dispatched = false;
+            let latest = start;
+            let confirmed = false;
+            let rejectedSource = false;
+            function observe(status) {
+                if (!dispatched || !valid() || !freshStatus(status, target, latest)) return false;
+                latest = status;
+                confirmed = matchesSelection(status.nowPlaying, item, folder);
+                return true;
             }
-            if (!sameView()) return;
-            const response = sameSpeaker() && await read(() => api.deviceNowPlaying(target.id));
-            if (!sameView()) return;
-            const confirmed = sameSpeaker() && confirmsPlayback(response, target, revision, item) &&
-                response.data.status.nowPlayingRevision >= getDevice().target.status.nowPlayingRevision;
-            if (confirmed) acceptReadback(target.id, response.data.status, response.data.info);
-            if (sameView()) update(owner, { message: confirmed ? 'Playback confirmed.' : 'Playback unverified.' });
+            await new Promise(resolve => {
+                playback = {
+                    key, deviceId: target.id, hardwareId: target.hardwareId, current: valid,
+                    expected: { source: 'STORED_MUSIC', sourceAccount: item.account,
+                        location: item.type === 'dir' ? '' : item.location },
+                    async invoke() {
+                        if (dispatched || !valid() || !canDispatch()) {
+                            throw Object.assign(new Error('Playback target changed'), { definitive: true });
+                        }
+                        // Events received before the effect ran cannot prove this write.
+                        latest = getDevice().target.status;
+                        dispatched = true;
+                        return api.libraryPlayChecked(target.id, item, target);
+                    },
+                    status() {
+                        if (valid()) observe(getDevice().target.status);
+                        if (confirmed) return latest;
+                        // Preserve real source and play-state errors, but never let
+                        // a title, station URL or mismatched container confirm.
+                        return { ...latest, nowPlaying: { Source: latest.nowPlaying?.Source,
+                            PlayStatus: latest.nowPlaying?.PlayStatus } };
+                    },
+                    readback(id, status, info) {
+                        if (valid()) observe(getDevice().target.status);
+                        if (!valid() || id !== target.id || info?.device_id !== target.hardwareId) {
+                            throw new Error('Playback target changed');
+                        }
+                        // An event may have delivered this exact revision first.
+                        if (confirmed && validStatus(status, target) && status.revision === latest.revision &&
+                            status.nowPlayingRevision === latest.nowPlayingRevision &&
+                            matchesSelection(status.nowPlaying, item, folder)) return;
+                        if (!observe(status)) throw new Error('Stale playback status');
+                        rejectedSource = playbackError(status.nowPlaying);
+                        if (confirmed || rejectedSource) acceptReadback(id, status, info);
+                        // The generic hook checks the raw response after this callback.
+                        if (!confirmed && !rejectedSource) throw new Error('Selected item not playing');
+                    },
+                    report(command) {
+                        const outcome = command.outcome;
+                        if (outcome === 'pending') return;
+                        if (valid()) {
+                            observe(getDevice().target.status);
+                            const provisional = outcome === 'provisional-confirmed';
+                            const failed = outcome === 'failed';
+                            let message = failed ? 'Library playback failed.' :
+                                provisional ? 'Confirming playback…' :
+                                confirmed ? 'Playback confirmed.' : 'Playback unverified.';
+                            if (command.error && (failed || !confirmed)) message += ' ' + command.error;
+                            const sourceFailure = failed && (rejectedSource || !command.error) &&
+                                playbackError(latest.nowPlaying);
+                            const feedback = !provisional && (failed ? sourceFailure : confirmed)
+                                ? { request, item, folder, status: latest, confirmed, message } : undefined;
+                            update(owner, { message, feedback });
+                        }
+                        if (outcome !== 'provisional-confirmed') resolve();
+                    },
+                };
+                update(owner, { message: 'Starting playback…' });
+            });
         } finally {
+            playback = undefined;
             operation = false;
             onChange();
         }
     }
 
-    return { sync, restore, discover, register, playFolder, refresh: () => refresh(true), openServer: server => selectServer(server, false), showServers, navTo, openFolder, loadMore, play,
+    return { playback: () => playback, sync, restore, discover, register, playFolder, refresh: () => refresh(true), openServer: server => selectServer(server, false), showServers, navTo, openFolder, loadMore, play,
         setFilter: filter => { if (session) update(session, { filter }); },
         state: () => session, busy: () => operation };
 }
