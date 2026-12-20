@@ -395,20 +395,29 @@ export function usePrototypeTransport(device, getDevice, onReadback, verify) {
                 setExplicit(previous => ({ ...previous, sending: false }));
             }
         };
+        let skip;
         if (currentMedia?.Source === 'STORED_MUSIC' && (name === 'previous' || name === 'next')) {
             if (!key || contextKey(current) !== key || origin.group || current.transport.group) return false;
-            const skip = { previous: name === 'previous', before: currentMedia,
+            skip = { previous: name === 'previous', before: currentMedia,
                 revision: current.target.status.nowPlayingRevision, position: action.expected.previousPosition };
-            // Release after the checked write. Live events supply evidence without
-            // holding the next deliberate press behind a status poll.
-            invoke().then(() => setExplicit({ identity: origin.identity, owner, skip }),
-                error => setExplicit({ identity: origin.identity,
-                    text: error?.definitive ? 'Skip failed.' : 'Skip unverified.' }));
-            return true;
         }
         if (action.action !== 'stop') {
             discreteStart.current = { identity: transport.identity, previous: discrete.command };
-            const started = discrete.run(action.action, invoke, action.expected);
+            // Use native settle-on-write for stored skips. Keep the prior
+            // metadata for event feedback without scheduling a status poll.
+            const started = discrete.run(action.action, skip ? async () => {
+                try {
+                    const response = await invoke();
+                    if (binding.current === owner && response?.success !== false) {
+                        setExplicit({ identity: origin.identity, owner, skip });
+                    }
+                    return response;
+                } catch (error) {
+                    if (binding.current === owner) setExplicit({ identity: origin.identity,
+                        text: error?.definitive ? 'Skip failed.' : 'Skip unverified.' });
+                    throw error;
+                }
+            } : invoke, skip ? null : action.expected);
             if (!started) discreteStart.current = null;
             return started;
         }
@@ -480,7 +489,7 @@ export function usePrototypeTransport(device, getDevice, onReadback, verify) {
         busy: Boolean(explicit?.sending || discrete.busy),
         isBusy,
         isGroupBusy: () => groupCommand.current && isBusy(),
-        text: text ?? discrete.statusText,
+        text: explicit?.skip ? text : text ?? discrete.statusText,
         run,
     };
 }

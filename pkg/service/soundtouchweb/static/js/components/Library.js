@@ -227,7 +227,7 @@ export function Library({
         setLoading(true);
         const resp = await discoverServers(api);
         setLoading(false);
-        if (resp.success) setDiscovered(resp.data || []);
+        if (resp?.success) setDiscovered(resp.data || []);
     }
 
     async function addServer(srv) {
@@ -266,7 +266,7 @@ export function Library({
         if (generation !== browseGeneration.current) return;
 
         setLoading(false);
-        if (!resp.success) return;
+        if (!resp?.success) return;
 
         setEntries(resp.data?.entries || []);
         setTotalItems(resp.data?.totalItems || 0);
@@ -288,7 +288,7 @@ export function Library({
         if (generation !== browseGeneration.current) return;
 
         setLoadingMore(false);
-        if (!resp.success) return;
+        if (!resp?.success) return;
 
         const page = resp.data?.entries || [];
 
