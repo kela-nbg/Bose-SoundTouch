@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import test from 'node:test';
-import { createDLNAController } from '../static/js/prototypeLibrary.js';
+import { readFileSync } from 'node:fs';
 
 // Load the production components with bundled Preact, replacing only browser startup.
 const app = new URL('../static/js/prototypeApp.js', import.meta.url).href;
@@ -15,9 +15,12 @@ const hooks = registerHooks({
         if (url !== app) return result;
         const source = result.source.toString().split("document.body.classList.add")[0];
         return { ...result, source: source + `
-            export function project(device, controller, transport) {
+            export function actionsFor(device, browser) {
+                library = browser;
+                return LibraryActions({ device, transportBusy: () => false });
+            }
+            export function project(device, transport) {
                 devices = [device];
-                dlna = controller;
                 library = radio = { busy: () => false };
                 volumes = { [device.id]: { state: () => ({ value: null }) } };
                 return [Playback({ device }), Controls({ device, transports: { [device.id]: transport } })];
@@ -25,7 +28,7 @@ const hooks = registerHooks({
     },
 });
 globalThis.document = { getElementById: () => null };
-const { project } = await import(app);
+const { project, actionsFor } = await import(app);
 const { transportActions } = await import('../static/js/prototypeControls.js');
 hooks.deregister();
 delete globalThis.document;
@@ -36,58 +39,50 @@ function nodes(tree) {
     return [tree, ...nodes(tree.props.children)];
 }
 
-test('Playback and Controls follow confirmed ownership across failure, FM4 and reselection', async () => {
-    const target = { hardwareId: 'A', identity: 'A', status: { epoch: 7, nowPlayingRevision: 3,
-        nowPlaying: { Source: 'RADIO_BROWSER', PlayStatus: 'PLAY_STATE', StationLocation: '/fm4' } } };
-    const device = { target, id: 'a', name: 'Room', transport: { cardId: 'a', identity: 'A' },
-        playback: { source: 'RADIO_BROWSER', title: 'FM4', playStatus: 'PLAY_STATE' } };
-    let snapshot;
+test('native controls and metadata follow the speaker through source changes', () => {
     const commands = [];
-    const controller = createDLNAController({
-        dlnaStatus: async () => ({ success: true, data: snapshot }),
-        dlnaCommand: async (_, command) => { commands.push(command); return { success: true, data: snapshot }; },
-    }, () => {});
-    const transport = { actions: transportActions(target), isGroupBusy: () => false,
-        run: (_, name, action) => commands.push([name, action.key]) };
-    const track = { device: 'A', epoch: 7, track: { name: 'NAS track' }, repeat: 0 };
-    async function show(next, expected) {
-        snapshot = next;
-        await controller.refresh();
-        const [playback, controls] = project(device, controller, transport).map(nodes);
-        assert.equal(playback.find(node => node?.type === 'strong').props.children, expected);
-        const buttons = controls.filter(node => node?.type === 'button');
-        const stop = buttons.find(node => node.props['aria-label'] === 'Stopp · Room');
-        assert.equal(Boolean(stop.props.disabled), false);
-        return { playback, controls, buttons, stop };
+    const target = { hardwareId: 'A', identity: 'A', status: { epoch: 7, nowPlayingRevision: 3 } };
+    const device = { target, id: 'a', name: 'Room', transport: { cardId: 'a', identity: 'A' } };
+    for (const [source, title] of [['STORED_MUSIC', 'NAS track'], ['RADIO_BROWSER', 'FM4']]) {
+        target.status.nowPlaying = { Source: source, PlayStatus: 'PLAY_STATE', StationLocation: '/fm4' };
+        device.playback = { source, title, playStatus: 'PLAY_STATE' };
+        const transport = { actions: transportActions(target), isGroupBusy: () => false,
+            run: (route, name, action) => commands.push([route.identity, name, action.key]) };
+        const [playback, controls] = project(device, transport).map(nodes);
+        assert.equal(playback.find(node => node?.type === 'strong').props.children, title);
+        const stop = controls.find(node => node?.props?.['aria-label'] === 'Stopp · Room');
+        assert.ok(!stop.props.disabled);
+        stop.props.onClick();
     }
-    const fm4 = device.playback;
-    device.playback = { source: 'INVALID_SOURCE', title: 'Unavailable' };
-    let generation = 0;
-    for (const state of ['playing', 'paused', 'stopped']) {
-        const { buttons } = await show({ ...track, state, generation: ++generation }, 'NAS track');
-        assert.equal(buttons.length, 7);
+    assert.deepEqual(commands, [['A', 'stop', 'STOP'], ['A', 'stop', 'STOP']]);
+});
+
+test('no separate media playback controller or polling endpoint', () => {
+    for (const file of ['prototypeApp.js', 'prototypeLibrary.js', 'api.js']) {
+        assert.doesNotMatch(readFileSync(new URL('../static/js/' + file, import.meta.url), 'utf8'),
+            /createDLNAController|pollSession|dlnaCommand|dlnaStatus|\/control\/dlna/);
     }
-    device.playback = fm4;
-    const failure = { ...track, state: 'error', generation: ++generation };
-    const failed = await show(failure, 'NAS track');
-    assert.ok(failed.playback.includes('Fehler'));
-    assert.ok(failed.controls.includes('Wiedergabe nicht bestätigt.'));
-    assert.deepEqual(commands, []);
-    await show({ generation: ++generation, state: 'stopped', device: '' }, 'FM4');
-    const native = await show(failure, 'FM4');
-    assert.ok(native.playback.includes('Läuft'));
-    assert.ok(!native.controls.includes('Wiedergabe nicht bestätigt.'));
-    assert.deepEqual(commands, [], 'confirmed takeover must be passive');
-    native.stop.props.onClick();
-    assert.deepEqual(commands.at(-1), ['stop', 'STOP']);
-    await show({ ...failure, epoch: 6, generation: ++generation }, 'FM4');
-    await show({ ...failure, device: 'B', generation: ++generation }, 'FM4');
-    await show({ ...track, state: 'playing', generation: ++generation }, 'NAS track');
-    const reselected = await show({ generation: 5, state: 'stopped' }, 'NAS track');
-    assert.equal(reselected.buttons.length, 7);
-    const newFailure = await show({ ...failure, generation: ++generation }, 'NAS track');
-    assert.ok(newFailure.controls.includes('Wiedergabe nicht bestätigt.'));
-    newFailure.stop.props.onClick();
-    await Promise.resolve();
-    assert.deepEqual(commands, [['stop', 'STOP'], { generation, action: 'stop' }]);
+});
+
+test('folder control selects only the current speaker’s open folder', () => {
+    const device = { id: 'a', target: { identity: 'A', status: { nowPlayingRevision: 3 } },
+        transport: { cardId: 'a', identity: 'A' } };
+    const folder = { location: 'opaque', label: 'Album' };
+    const state = { cardId: 'a', identity: 'A', stack: [folder], server: {} };
+    const selected = [];
+    const browser = { state: () => state, busy: () => false, playFolder: frame => selected.push(frame) };
+    const button = actionsFor(device, browser);
+    assert.equal(button.type, 'button');
+    assert.ok(!button.props.disabled);
+    button.props.onClick();
+    assert.deepEqual(selected, [folder]);
+    state.identity = 'B';
+    assert.equal(actionsFor(device, browser), null);
+});
+
+test('INVALID_SOURCE alone does not render a playback error', () => {
+    const device = { id: 'a', name: 'Room', playback: { source: 'INVALID_SOURCE', title: 'Song', playStatus: 'PLAY_STATE' } };
+    const [playback] = project(device, { isGroupBusy: () => false });
+    assert.ok(nodes(playback).includes('Song'));
+    assert.ok(!nodes(playback).some(node => node?.props?.class === 'at-source'));
 });

@@ -331,7 +331,7 @@ func browseReply(objects string, returned, total int) string {
 </u:BrowseResponse></s:Body></s:Envelope>`, objects, returned, total)
 }
 
-func TestBrowseFolderMixedPages(t *testing.T) {
+func TestBrowseMixedPages(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		body := string(raw)
@@ -353,12 +353,17 @@ func TestBrowseFolderMixedPages(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	got, err := dlna.BrowseFolder(context.Background(), discovery.MediaServer{CDSControlURL: server.URL}, "a&b")
-	if err != nil || got.Returned != 4 || got.TotalMatches != 4 || len(got.Entries) != 4 || len(got.Items) != 3 || len(got.Containers) != 1 {
-		t.Fatalf("folder %+v %v", got, err)
+	srv := discovery.MediaServer{CDSControlURL: server.URL}
+	got, err := dlna.Browse(context.Background(), srv, "a&b", 0, 100)
+	if err != nil || got.Returned != 2 || got.TotalMatches != 4 || len(got.Entries) != 2 || len(got.Items) != 2 {
+		t.Fatalf("first page %+v %v", got, err)
+	}
+	next, err := dlna.Browse(context.Background(), srv, "a&b", got.Returned, 100)
+	if err != nil || next.Returned != 2 || len(next.Entries) != 2 || len(next.Items) != 1 || len(next.Containers) != 1 {
+		t.Fatalf("second page %+v %v", next, err)
 	}
 	first, middle := got.Entries[0].Track, got.Entries[1].Track
-	folder, last := got.Entries[2].Folder, got.Entries[3].Track
+	folder, last := next.Entries[0].Folder, next.Entries[1].Track
 	if first == nil || folder == nil || last == nil || first.ID != "z" || folder.ID != "d" || folder.ParentID != "a&b" || last.ID != "a" {
 		t.Fatalf("wrong order %+v", got)
 	}
@@ -367,7 +372,7 @@ func TestBrowseFolderMixedPages(t *testing.T) {
 		middle.DurationSec != 0 || middle.IsAudioItem() {
 		t.Fatalf("unplayable item %+v", middle)
 	}
-	if got.Items[0] != *first || got.Items[1] != *middle || got.Items[2] != *last || !first.IsAudioItem() || !last.IsAudioItem() {
+	if got.Items[0] != *first || got.Items[1] != *middle || next.Items[0] != *last || !first.IsAudioItem() || !last.IsAudioItem() {
 		t.Fatalf("item order or playability %+v", got.Items)
 	}
 	if first.Artist != "Solo" || first.AlbumArtist != "Group" || first.Album != "Record" || first.AlbumArtURL != "http://m/art" ||
@@ -397,7 +402,7 @@ func TestBrowseInvalidResources(t *testing.T) {
 	}))
 	defer server.Close()
 	srv := discovery.MediaServer{CDSControlURL: server.URL}
-	got, err := dlna.BrowseFolder(context.Background(), srv, "0")
+	got, err := dlna.Browse(context.Background(), srv, "0", 0, 10)
 	if err != nil || len(got.Entries) != 9 || len(got.Items) != 9 || got.Returned != 9 {
 		t.Fatalf("invalid resources %+v %v", got, err)
 	}
@@ -414,16 +419,15 @@ func TestBrowseInvalidResources(t *testing.T) {
 	}
 }
 
-func TestBrowseFolderRejectsBadReplies(t *testing.T) {
+func TestBrowseRejectsBadReplies(t *testing.T) {
 	for _, body := range []string{
 		"<broken", "<Envelope/>", strings.ReplaceAll(browseReply("", 0, 0), "BrowseResponse", "OtherResponse"),
-		browseReply("<item>", 1, 1), browseReply("", 1, 1), browseReply("", 0, 2),
-		browseReply(`<container id="same"/>`, 1, 2),
+		browseReply("<item>", 1, 1), browseReply("", 1, 1),
 	} {
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			_, _ = io.WriteString(w, body)
 		}))
-		_, err := dlna.BrowseFolder(context.Background(), discovery.MediaServer{CDSControlURL: server.URL}, "0")
+		_, err := dlna.Browse(context.Background(), discovery.MediaServer{CDSControlURL: server.URL}, "0", 0, 10)
 		server.Close()
 		if err == nil {
 			t.Errorf("accepted %s", body)

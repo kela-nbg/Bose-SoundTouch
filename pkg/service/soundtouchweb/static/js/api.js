@@ -251,18 +251,13 @@ export const api = {
         headers: JSON_HEADERS,
         body: JSON.stringify({ text }),
     }),
-    dlnaStatus: () => checkedReq('/api/control/dlna', { cache: 'no-store', signal: AbortSignal.timeout(10000) }),
-    dlnaCommand: (target, command) => checkedReq(`/api/control/devices/${target.id}/dlna`, {
-        method: 'POST', headers: JSON_HEADERS,
-        body: JSON.stringify({ ...command, device: target.hardwareId, epoch: target.status.epoch }),
-    }),
     libraryDiscover: (timeout) => req(`/api/control/providers/library/servers${timeout ? `?timeout=${timeout}` : ''}`),
     libraryServers: (id) => req(`/api/control/devices/${id}/library/servers`),
-    libraryAddServer: (id, body) => req(`/api/control/devices/${id}/library/servers`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(body) }),
+    libraryAddServer: (id, body, target) => req(`/api/control/devices/${id}/library/servers`, { method: 'POST', headers: libraryHeaders(target), body: JSON.stringify(body) }),
     // Nudges the speaker to re-read its sources, then returns what it has
     // (issue 580: a media server can vanish from one speaker's list).
-    libraryRefreshServers: (id, hardwareId) => req(`/api/control/devices/${id}/library/servers/refresh`, {
-        method: 'POST', ...(hardwareId && { headers: { [SETTINGS_TARGET_HEADER]: hardwareId } }),
+    libraryRefreshServers: (id, hardwareId, epoch) => req(`/api/control/devices/${id}/library/servers/refresh`, {
+        method: 'POST', ...(hardwareId && { headers: libraryHeaders({ hardwareId, status: { epoch } }) }),
     }),
     libraryRemoveServer: (id, account) => req(`/api/control/devices/${id}/library/servers/${encodeURIComponent(account)}`, { method: 'DELETE' }),
     libraryBrowse: (id, { account, location, type, start, count }) => {
@@ -276,5 +271,11 @@ export const api = {
         return req(`/api/control/devices/${id}/library/browse?${qs}`);
     },
     libraryPlay: (id, body) => req(`/api/control/devices/${id}/library/play`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(body) }),
-    libraryPlayChecked: (id, body) => checkedReq(`/api/control/devices/${id}/library/play`, { method: 'POST', headers: JSON_HEADERS, body: JSON.stringify(body) }),
+    libraryPlayChecked: (id, body, target) => checkedReq(`/api/control/devices/${id}/library/play`, { method: 'POST', headers: libraryHeaders(target), body: JSON.stringify(body) }),
 };
+
+function libraryHeaders(target) {
+    if (!target) return JSON_HEADERS;
+    return { ...JSON_HEADERS, [SETTINGS_TARGET_HEADER]: target.hardwareId,
+        ...(target.status.epoch != null && { 'X-Library-Epoch': String(target.status.epoch) }) };
+}

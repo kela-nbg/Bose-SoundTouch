@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -161,12 +162,15 @@ func TestHandlePlayLibrary_XMLShape(t *testing.T) {
 		t.Fatal("speaker /select was never called")
 	}
 
+	if strings.Contains(selectXML, "mediaItemContainer") {
+		t.Fatal("unexpected offset in native selection")
+	}
+
 	for _, want := range []string{
 		`source="STORED_MUSIC"`,
 		`sourceAccount="uuid:test-udn/0"`,
 		`location="5:audio5:part13:3171:5 TRACK"`,
 		`type="track"`,
-		`<mediaItemContainer offset="0"><ContentItem source="STORED_MUSIC" type="" location="folder&amp;" sourceAccount="uuid:test-udn/0"`,
 	} {
 		if !strings.Contains(selectXML, want) {
 			t.Errorf("select XML should contain %q, got:\n%s", want, selectXML)
@@ -212,8 +216,6 @@ func TestHandlePlayLibrary_MissingFields(t *testing.T) {
 	}{
 		{"missing account", `{"location":"5:audio5:part13:3171:5 TRACK"}`},
 		{"missing location", `{"account":"uuid:test-udn/0"}`},
-		{"missing offset", `{"account":"a","location":"t","container":{"location":"p"}}`},
-		{"negative offset", `{"account":"a","location":"t","container":{"location":"p","offset":-1}}`},
 		{"both missing", `{}`},
 	}
 
@@ -352,10 +354,6 @@ func TestHandleLibraryBrowse_RootMapsEntries(t *testing.T) {
 	}
 
 	track := page.Entries[1]
-
-	if c := track.Container; c == nil || c.Location != "4:cont2:150:0:0:" || c.Offset == nil || *c.Offset != 1 {
-		t.Fatalf("unexpected track container: %+v", c)
-	}
 
 	if track.Name != "Great Song" {
 		t.Errorf("track name: expected 'Great Song', got %q", track.Name)
@@ -1170,5 +1168,82 @@ func TestRefreshRejectsReboundTargetBeforeNotification(t *testing.T) {
 	app.HandleRefreshLibraryServers(w, req)
 	if w.Code != http.StatusConflict {
 		t.Fatalf("stale target returned %d", w.Code)
+	}
+}
+
+func TestLibraryEligibility(t *testing.T) {
+	d := webtypes.NewDeviceConnection(nil, &models.DeviceInfo{DeviceID: "A"})
+	app := &WebApp{devices: map[string]*webtypes.DeviceConnection{"one": d}}
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	req.Header.Set(settingsTargetHeader, "A")
+	req.Header.Set("X-Library-Epoch", strconv.FormatInt(d.Status().Epoch, 10))
+	d.SetStatus(&webtypes.DeviceStatus{IsConnected: true})
+	if !app.libraryTargetValid(req, "one", d) {
+		t.Fatal("eligible device rejected")
+	}
+	for _, status := range []*webtypes.DeviceStatus{
+		{}, {IsConnected: true, Group: &models.Group{ID: "pair"}},
+		{IsConnected: true, Zone: &models.ZoneInfo{Master: "A", Members: []models.Member{{DeviceID: "B"}}}},
+		{IsConnected: true, NowPlaying: &models.NowPlaying{DeviceID: "B"}},
+	} {
+		d.SetStatus(status)
+		if app.libraryTargetValid(req, "one", d) {
+			t.Fatal("unsafe device accepted")
+		}
+	}
+	d.SetStatus(&webtypes.DeviceStatus{IsConnected: true})
+	req.Header.Set("X-Library-Epoch", strconv.FormatInt(d.Status().Epoch+1, 10))
+	if app.libraryTargetValid(req, "one", d) {
+		t.Fatal("stale epoch accepted")
+	}
+}
+
+func TestLibraryNativeFolderReadback(t *testing.T) {
+	speaker, captured := setupSpeakerMock(t, map[string]string{
+		"/info":     `<info deviceID="AABBCCDDEEFF"/>`,
+		"/getZone":  `<zone master="AABBCCDDEEFF"/>`,
+		"/navigate": cannedNavigateResponse,
+		"/now_playing": `<nowPlaying deviceID="AABBCCDDEEFF" source="STORED_MUSIC" sourceAccount="uuid:test-udn/0">
+			<track>Great Song</track><artist>Great Artist</artist><album>Record</album><playStatus>PLAY_STATE</playStatus>
+		</nowPlaying>`,
+	})
+	defer speaker.Close()
+
+	app := newLibraryTestApp(speaker.URL)
+	device, _ := app.GetDevice("lib-device")
+	params := map[string]string{"id": "lib-device"}
+	browse := httptest.NewRecorder()
+	app.HandleLibraryBrowse(browse, withChiParams(httptest.NewRequest("GET", "/?account=uuid:test-udn/0", nil), params))
+	var result struct {
+		Data libraryPage `json:"data"`
+	}
+	if err := json.Unmarshal(browse.Body.Bytes(), &result); err != nil || len(result.Data.Entries) != 2 {
+		t.Fatalf("browse: %s", browse.Body.String())
+	}
+
+	folder := result.Data.Entries[0]
+	body, err := json.Marshal(map[string]string{"account": folder.SourceAccount, "location": folder.Location, "type": folder.Type})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := withChiParams(httptest.NewRequest("POST", "/", strings.NewReader(string(body))), params)
+	req.Header.Set(settingsTargetHeader, "AABBCCDDEEFF")
+	req.Header.Set("X-Library-Epoch", strconv.FormatInt(device.Status().Epoch, 10))
+	play := httptest.NewRecorder()
+	app.HandlePlayLibrary(play, req)
+	selected := captured["/select"]
+	if play.Code != http.StatusOK || !strings.Contains(selected, `type="dir"`) ||
+		!strings.Contains(selected, `location="4:cont2:150:0:0:"`) || strings.Contains(selected, "mediaItemContainer") {
+		t.Fatalf("folder selection: %s %s", play.Body.String(), selected)
+	}
+
+	before := device.Status().NowPlayingRevision
+	readback := httptest.NewRecorder()
+	app.HandleDeviceNowPlaying(readback, withChiParams(httptest.NewRequest("GET", "/", nil), params))
+	status := device.Status()
+	now := status.NowPlaying
+	if readback.Code != http.StatusOK || status.NowPlayingRevision <= before || now == nil ||
+		now.Source != "STORED_MUSIC" || now.Track != "Great Song" || now.Artist != "Great Artist" || now.Album != "Record" {
+		t.Fatalf("native readback: %s", readback.Body.String())
 	}
 }
