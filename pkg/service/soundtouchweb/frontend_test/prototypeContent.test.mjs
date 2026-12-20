@@ -46,6 +46,9 @@ test('source controls summary and playback title remain literal text', async () 
     assert.equal(titleNode.type, 'strong');
     assert.equal(titleNode.props.children, title);
     assert.equal(titleNode.props.dangerouslySetInnerHTML, undefined);
+    const stale = { playback: { title: 'Playback unavailable' }, reach: 'Stale' };
+    const pending = views.Playback({ device: stale, libraryReady: true });
+    assert.equal(pending.props.children[1].props.children[0].props.children, 'Wiedergabestatus wird geprüft…');
 });
 
 const [a, b] = devices.map(device => device.id);

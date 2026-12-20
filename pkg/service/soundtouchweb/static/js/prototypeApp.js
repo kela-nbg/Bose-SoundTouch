@@ -55,15 +55,16 @@ function Reachability({ device }) {
     </span>`;
 }
 
-function Playback({ device }) {
+function Playback({ device, libraryReady }) {
     const { title, artist, album, station, artwork, source, playStatus } = device.playback;
+    const pending = libraryReady && !device.target && device.reach !== 'Offline' && !source;
     const sourceName = sources.find(({ type }) => type === source)?.name || sourceLabel(source);
     const status = playLabels[playStatus] || playStatus;
 
     return html`<div class="at-playing">
         ${artwork && html`<img class="at-artwork" src=${artwork} alt="" referrerpolicy="no-referrer" />`}
         <div>
-            <strong>${title}</strong>
+            <strong>${pending ? 'Wiedergabestatus wird geprüft…' : title}</strong>
             ${artist && html`<div class="at-muted">${artist}</div>`}
             ${album && html`<div class="at-muted">${album}</div>`}
             ${station && station !== title && html`<div class="at-muted">${station}</div>`}
@@ -335,7 +336,7 @@ function Detail({ device, transports }) {
 function LibraryActions({ device, transportBusy }) {
     const state = library.state();
     if (!state?.identity || state.identity !== device.target?.identity || state.cardId !== device.id) return null;
-    const disabled = state.loading || state.refreshing || library.busy() || transportBusy() || Boolean(libraryPlaybackReason(device));
+    const disabled = state.cached || state.loading || state.refreshing || library.busy() || transportBusy() || Boolean(libraryPlaybackReason(device));
     const folder = state.stack.at(-1);
     if (state.server) return folder?.location && html`
         <button type="button" class="btn-secondary" disabled=${disabled || Boolean(state.error)}
@@ -349,10 +350,10 @@ function LibraryActions({ device, transportBusy }) {
     </div>`;
 }
 
-function SourceControls({ device, transports }) {
+function SourceControls({ device, transports, libraryReady }) {
     return html`<details class="at-panel at-library-controls">
         <summary>Wiedergabe & Lautstärke</summary>
-        <${Playback} device=${device} />
+        <${Playback} device=${device} libraryReady=${libraryReady} />
         <${Controls} device=${device} transports=${transports} />
     </details>`;
 }
@@ -464,7 +465,7 @@ function Prototype() {
                 <p class="at-context at-source-context"><span class="at-source-device">${route.device.name} · </span><${Reachability} device=${route.device} /></p>
                 <h1>${route.source.name}</h1>
                 ${route.source.id === 'library' ? html`
-                    <${SourceControls} device=${route.device} transports=${transports} />
+                    <${SourceControls} device=${route.device} transports=${transports} libraryReady=${library.state()?.server?.ready} />
                     <section class="at-panel at-library-panel">
                         <${LibraryActions} device=${route.device} transportBusy=${transportBusy} />
                         <${DeviceLibrary} library=${library} device=${route.device}

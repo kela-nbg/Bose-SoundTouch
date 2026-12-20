@@ -259,7 +259,7 @@ export const api = {
     libraryRefreshServers: (id, hardwareId, epoch) => req(`/api/control/devices/${id}/library/servers/refresh`, {
         method: 'POST', ...(hardwareId && { headers: libraryHeaders({ hardwareId, status: { epoch } }) }),
     }),
-    libraryRemoveServer: (id, account) => req(`/api/control/devices/${id}/library/servers/${encodeURIComponent(account)}`, { method: 'DELETE' }),
+    libraryRemoveServer: (id, account, target) => req(`/api/control/devices/${id}/library/servers/${encodeURIComponent(account)}`, { method: 'DELETE', headers: libraryHeaders(target) }),
     libraryBrowse: (id, { account, location, type, start, count }) => {
         const qs = [
             `account=${encodeURIComponent(account)}`,
