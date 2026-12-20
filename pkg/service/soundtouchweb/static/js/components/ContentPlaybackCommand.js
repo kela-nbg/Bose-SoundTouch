@@ -41,7 +41,7 @@ export function ContentPlaybackCommand({
         if (command) {
             observedCommand.current = true;
             onStateChange?.({ busy, outcome: command.outcome, error: command.error || '' });
-        } else if (started.current && observedCommand.current) {
+        } else if (observedCommand.current) {
             onClear?.();
         }
     }, [busy, command, onClear, onStateChange]);

@@ -430,9 +430,7 @@ func (app *WebApp) HandleAddLibraryServer(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// AfterTouch reserves sourcesUpdated for a separate, explicit refresh.
-	notify := r.Header.Get("X-Library-Epoch") == ""
-	refreshed, err := app.addLibraryAccount(device, account, req.Name, notify)
+	refreshed, err := app.registerStoredMusicAccount(device, account, req.Name)
 	if err != nil {
 		app.sendError(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -455,10 +453,6 @@ func (app *WebApp) HandleAddLibraryServer(w http.ResponseWriter, r *http.Request
 // already knows (issue 754): the speaker's own API is what registers it, so
 // both paths are the same call.
 func (app *WebApp) registerStoredMusicAccount(device *webtypes.DeviceConnection, account, name string) (refreshed bool, err error) {
-	return app.addLibraryAccount(device, account, name, true)
-}
-
-func (app *WebApp) addLibraryAccount(device *webtypes.DeviceConnection, account, name string, notify bool) (bool, error) {
 	if err := device.Client.AddStoredMusicAccount(account, name); err != nil {
 		// Error code 1024 means the account is already registered on the
 		// speaker. Treat it as success so callers can be idempotent.
@@ -467,21 +461,7 @@ func (app *WebApp) addLibraryAccount(device *webtypes.DeviceConnection, account,
 		}
 	}
 
-	if !notify {
-		return false, nil
-	}
-
-	// Resolve the Bose device ID for the sourcesUpdated nudge. Prefer the
-	// cached DeviceInfo (no extra round-trip); fall back to a live /info
-	// fetch only if the cached value is absent or empty.
-	boseDeviceID := ""
-	if device.DeviceInfo != nil && device.DeviceInfo.DeviceID != "" {
-		boseDeviceID = device.DeviceInfo.DeviceID
-	} else {
-		if info, infoErr := device.Client.GetDeviceInfo(); infoErr == nil && info != nil {
-			boseDeviceID = info.DeviceID
-		}
-	}
+	boseDeviceID := app.boseDeviceID(device)
 
 	// Best-effort: the registration already succeeded, so a failed nudge must
 	// never fail the request.

@@ -1267,17 +1267,35 @@ func TestLibraryRemovalRejectsReboundTarget(t *testing.T) {
 	}
 }
 
-func TestLibraryRegistrationWithoutImplicitRefresh(t *testing.T) {
-	speaker, captured := setupSpeakerMock(t, map[string]string{
-		"/setMusicServiceAccount": `<status>/setMusicServiceAccount</status>`,
-		"/notification":           `<status>/notification</status>`,
-	})
+func TestLibraryRegistrationNudgeFailureIsBestEffort(t *testing.T) {
+	var writes, nudges int
+	speaker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/info":
+			_, _ = w.Write([]byte(`<info deviceID="AABBCCDDEEFF"/>`))
+		case "/getZone":
+			_, _ = w.Write([]byte(`<zone master="AABBCCDDEEFF"/>`))
+		case "/setMusicServiceAccount":
+			writes++
+			_, _ = w.Write([]byte(`<status>/setMusicServiceAccount</status>`))
+		case "/notification":
+			nudges++
+			http.Error(w, "unavailable", http.StatusBadRequest)
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	}))
 	defer speaker.Close()
 
 	app := newLibraryTestApp(speaker.URL)
 	device, _ := app.GetDevice("lib-device")
-	refreshed, err := app.addLibraryAccount(device, "disk/0", "DiskStation", false)
-	if err != nil || refreshed || captured["/setMusicServiceAccount"] == "" || captured["/notification"] != "" {
-		t.Fatalf("unexpected registration: refreshed=%v err=%v requests=%v", refreshed, err, captured)
+	req := withChiParams(httptest.NewRequest("POST", "/", strings.NewReader(
+		`{"udn":"disk","name":"DiskStation"}`)), map[string]string{"id": "lib-device"})
+	req.Header.Set(settingsTargetHeader, "AABBCCDDEEFF")
+	req.Header.Set("X-Library-Epoch", strconv.FormatInt(device.Status().Epoch, 10))
+	w := httptest.NewRecorder()
+	app.HandleAddLibraryServer(w, req)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"refreshed":false`) || writes != 1 || nudges != 1 {
+		t.Fatalf("status=%d body=%s writes=%d nudges=%d", w.Code, w.Body.String(), writes, nudges)
 	}
 }

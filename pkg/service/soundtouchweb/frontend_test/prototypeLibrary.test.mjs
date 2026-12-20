@@ -260,7 +260,9 @@ test('T04/T18 empty server and folder states are distinct from transient failure
     assert.deepEqual(f.state().entries, []);
     f.endpoints.servers = () => ({ success: false });
     await f.library.refresh();
-    assert.equal(f.state().server, null);
+    assert.equal(f.state().server, disk);
+    assert.equal(f.state().cached, true);
+    assert.equal(f.state().listVerified, false);
     assert.match(f.state().error, /Could not load media servers/);
 });
 
@@ -711,6 +713,13 @@ test('open folder uses its native token and a matching NowPlaying parent, withou
     assert.deepEqual(f.calls.find(([name]) => name === 'play'), ['play', speaker().target.id,
         { account: 'disk/0', location: folder.location, type: 'dir', name: folder.name }, speaker().target]);
     assert.equal(f.state().message, 'Playback confirmed.');
+    // Speaker auto-next reports another child without a new client selection.
+    const device = speaker();
+    device.target.status = f.endpoints.nowPlaying().data.status;
+    Object.assign(device.target.status, { revision: 14, nowPlayingRevision: 14 });
+    device.target.status.nowPlaying.ContentItem.Location = 'second-child';
+    f.set(device);
+    assert.equal(f.state().message, 'Playback confirmed.');
     await f.library.navTo(0);
     await settle(f.library.playFolder(frame, () => false));
     assert.equal(f.calls.filter(([name]) => name === 'play').length, 1);
@@ -854,4 +863,70 @@ test('unconfirmed recovery preserves the read-only view, authoritative non-READY
     assert.equal(f.state().server, null);
     assert.deepEqual(f.state().entries, []);
     assert.match(f.state().error, /unavailable/);
+});
+
+test('slow browse survives five seconds, timeout retains read-only rows until recovery', async () => {
+    const slow = deferred();
+    const f = fixture({ browse: () => slow.promise });
+    await f.start();
+    timers.tick(6000);
+    await tick();
+    assert.equal(f.state().loading, true);
+    slow.resolve(page([track]));
+    await tick();
+    const late = deferred();
+    f.endpoints.browse = () => late.promise;
+    const pending = f.library.refresh();
+    await tick();
+    timers.tick(30000);
+    await pending;
+    assert.equal(f.state().cached, true);
+    await f.begin();
+    assert.equal(f.calls.some(([name]) => name === 'play'), false);
+    f.endpoints.browse = () => page([folder]);
+    await f.library.refresh();
+    late.resolve(page([track]));
+    await tick();
+    assert.equal(f.state().cached, false);
+    assert.deepEqual(f.state().entries, [folder]);
+});
+
+test('station token alone can identify a track but cannot override a conflicting item', async () => {
+    for (const conflict of [false, true]) {
+        const f = fixture();
+        await f.start();
+        const response = f.reply();
+        Object.assign(response.data.status.nowPlaying, { StationLocation: track.location,
+            SourceAccount: 'disk/0', ContentItem: conflict ? { Location: 'other' } : null });
+        f.endpoints.nowPlaying = () => response;
+        await f.play();
+        assert.equal(f.state().message === 'Playback confirmed.', !conflict);
+    }
+});
+
+test('late native feedback after the polling window respects the newest revision', async () => {
+    const f = fixture({ nowPlaying: () => null });
+    await f.start();
+    await f.play();
+    assert.match(f.state().message, /unverified/);
+    const device = speaker();
+    for (const revision of [15, 14, 16]) {
+        device.target.status = f.reply({ revision, nowPlayingRevision: revision }).data.status;
+        if (revision === 15) device.target.status.nowPlaying.ContentItem.Location = 'other';
+        f.set(device);
+        assert.equal(f.state().message === 'Playback confirmed.', revision === 16);
+    }
+    assert.equal(f.calls.filter(([name]) => name === 'play').length, 1);
+});
+
+test('late standalone verification cannot dispatch a timed-out selection', async () => {
+    const zone = deferred();
+    const f = fixture({ zone: () => zone.promise });
+    await f.start();
+    const pending = f.begin();
+    timers.tick(5000);
+    await pending;
+    zone.resolve(true);
+    await tick();
+    assert.deepEqual(f.calls.map(([name]) => name), ['servers', 'browse', 'zone']);
 });

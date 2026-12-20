@@ -4,14 +4,17 @@ import { verifyPresetEdit } from './presetMove.mjs';
 
 // Native Library controller operations shared by both views.
 export async function serverListing(api, id, refresh, target) {
-    const response = refresh
-        ? await api.libraryRefreshServers(id, target?.hardwareId, target?.status.epoch)
-        : await api.libraryServers(id);
+    const response = await read(refresh ? 'refresh' : 'list', () => refresh
+        ? api.libraryRefreshServers(id, target?.hardwareId, target?.status.epoch)
+        : api.libraryServers(id));
     const servers = refresh ? response?.data?.servers : response?.data;
-    return { servers: response?.success && Array.isArray(servers) ? servers : null, error: response?.error };
+    const valid = response?.success && Array.isArray(servers) && servers.every(server =>
+        typeof server?.udn === 'string' && server.udn.trim() &&
+        typeof server.ready === 'boolean' && typeof server.registered === 'boolean');
+    return { servers: valid ? servers : null, error: response?.error };
 }
 
-export const discoverServers = api => api.libraryDiscover(6);
+export const discoverServers = api => read('discover', () => api.libraryDiscover(6));
 export const addServerAccount = (api, id, server, target) =>
     api.libraryAddServer(id, { udn: server.udn, name: server.name }, target);
 export const removeServerAccount = (api, id, server, target) =>
@@ -20,7 +23,7 @@ export const libraryFrame = entry => ({
     label: entry.name || entry.udn, location: entry.location ?? '', type: entry.type ?? '',
 });
 export const browsePage = (api, id, account, { location, type }, entries) =>
-    api.libraryBrowse(id, { account, location, type, ...(entries && { start: entries.length + 1 }) });
+    read('browse', () => api.libraryBrowse(id, { account, location, type, ...(entries && { start: entries.length + 1 }) }));
 export const pageTotal = (data, offset) => data.entries?.length ? data.totalItems || 0 : offset;
 export const libraryItem = (account, entry) => ({
     account, location: entry.location, type: entry.type || 'track', name: entry.name,
@@ -35,14 +38,16 @@ export function saveLibraryPreset(api, target, account, entry, slot, presets) {
     });
 }
 
-const timeout = 5000;
+// Discovery includes a six-second scan, refresh includes speaker settle
+// time and navigation can wait for a cold NAS. Never retry a timed-out call.
+const deadlines = { zone: 5000, list: 12000, discover: 15000, refresh: 20000, browse: 30000 };
 
-async function read(request) {
+async function read(operation, request) {
     let timer;
     try {
         return await Promise.race([
             request(),
-            new Promise(resolve => { timer = setTimeout(resolve, timeout, null); }),
+            new Promise(resolve => { timer = setTimeout(resolve, deadlines[operation], null); }),
         ]);
     } catch {
         return null;
@@ -79,18 +84,18 @@ export function libraryPlaybackReason(device) {
 function matchesSelection(now, item, folder) {
     const content = now?.ContentItem;
     if (now?.PlayStatus !== 'PLAY_STATE' || now.Source !== 'STORED_MUSIC' ||
-        !content?.Location || (content.Source && content.Source !== now.Source) ||
+        !(content?.Location || now.StationLocation) || (content?.Source && content.Source !== now.Source) ||
         (now.SourceAccount && now.SourceAccount !== item.account) ||
-        (content.SourceAccount || now.SourceAccount) !== item.account) return false;
+        (content?.SourceAccount || now.SourceAccount) !== item.account) return false;
 
-    const container = now.MediaItemContainer ?? content.MediaItemContainer;
+    const container = now.MediaItemContainer ?? content?.MediaItemContainer;
     const parent = container?.ContentItem;
     if (parent && ((parent.Source && parent.Source !== now.Source) ||
         (parent.SourceAccount && parent.SourceAccount !== item.account) ||
         (parent.Location && parent.Location !== folder.location) ||
         (parent.Type && folder.type && parent.Type !== folder.type))) return false;
-    if (item.type === 'dir' && parent?.Location === item.location) return !content.Type || content.Type === 'track';
-    return content.Location === item.location && (!content.Type || content.Type === item.type);
+    if (item.type === 'dir' && parent?.Location === item.location) return Boolean(content?.Location) && (!content.Type || content.Type === 'track');
+    return (content?.Location || now.StationLocation) === item.location && (!content?.Type || content.Type === item.type);
 }
 
 function validStatus(status, target) {
@@ -164,11 +169,13 @@ export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
         if (session?.cardId === device.id && session.identity === identity &&
             session.reach === device.reach && sameReadTarget(session, target)) {
             const feedback = session.feedback;
-            if (feedback && feedback.request === session.request && feedback.message === session.message &&
-                !libraryPlaybackReason(device) && target.hardwareId === session.hardwareId &&
+            if (feedback && libraryPlaybackReason(device)) session.feedback = undefined;
+            else if (feedback && feedback.request === session.request && feedback.message === session.message &&
+                target.hardwareId === session.hardwareId &&
                 target.id === session.id && target.status.epoch === feedback.status.epoch &&
                 freshStatus(target.status, target, feedback.status)) {
                 const matches = matchesSelection(target.status.nowPlaying, feedback.item, feedback.folder);
+                feedback.status = target.status;
                 if (feedback.confirmed && playbackError(target.status.nowPlaying)) {
                     session.message = 'Library playback failed. ' + target.status.nowPlaying.Source;
                     session.feedback = { ...feedback, status: target.status, message: session.message, confirmed: false };
@@ -208,12 +215,15 @@ export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
         if (!owner?.readIdentity || !current(owner) || owner.refreshing ||
             (explicit && !owner.relay && (operation || libraryPlaybackReason(getDevice())))) return;
         const request = {};
-        if (owner.relay && owner.loaded?.key === JSON.stringify(owner.navigation)) owner.saved = owner.loaded;
+        if (owner.loaded && owner.loaded.key === JSON.stringify(owner.navigation)) {
+            owner.saved = owner.loaded;
+            owner.cached = true;
+        }
         update(owner, { request, listVerified: false, found: [], refreshing: true, loading: false, message: '', error: '',
             ...(!owner.cached && { entries: [], total: 0 }) });
         // Only an explicit action on the owning speaker may notify sourcesUpdated.
         const notify = explicit && !owner.relay;
-        const listing = (await read(() => serverListing(api, owner.id, notify, getDevice().target)))?.servers;
+        const { servers: listing } = await serverListing(api, owner.id, notify, getDevice().target);
         if (!current(owner) || owner.request !== request) return;
 
         if (!listing) {
@@ -226,7 +236,7 @@ export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
             resetView(owner, owner.relay ? unavailable : 'Could not load media servers. Try Refresh.');
             return;
         }
-        let servers = listing.filter(server => typeof server?.udn === 'string' && server.udn.trim());
+        let servers = listing;
         if (owner.relay) {
             const known = registrations.get(owner.cardId).servers;
             servers = servers.filter(server => readyServer(server) &&
@@ -289,10 +299,11 @@ export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
         const entries = append ? owner.entries : [];
         const key = JSON.stringify(owner.navigation);
         const account = owner.server.udn + '/0';
-        const retained = !append && owner.cached && owner.saved?.key === key;
+        if (!append && owner.loaded?.key === key) owner.saved = owner.loaded;
+        const retained = !append && owner.saved?.key === key;
         update(owner, { request, stack, entries: retained ? owner.saved.entries : entries, cached: Boolean(retained), loading: true, error: '',
             ...(!append && { total: retained ? owner.saved.entries.length : 0, filter: '' }) });
-        const response = await read(() => browsePage(api, owner.id, account, frame, append ? entries : null));
+        const response = await browsePage(api, owner.id, account, frame, append ? entries : null);
         if (!current(owner) || owner.request !== request) return;
         if (!response?.success || !Array.isArray(response.data?.entries)) {
             if (owner.relay && !append) {
@@ -375,7 +386,7 @@ export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
         operation = true;
         onChange();
         try {
-            if (!await read(() => verifyTransport(device.id, device.transport)) || !valid()) {
+            if (!await read('zone', () => verifyTransport(device.id, device.transport)) || !valid()) {
                 if (current(owner) && !owner.server) update(owner, { message: 'Lautsprecher nicht bestätigt.' });
                 return;
             }
@@ -406,7 +417,7 @@ export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
         operation = true;
         onChange();
         try {
-            if (!await read(() => verifyTransport(device.id, device.transport)) || !isCurrent()) {
+            if (!await read('zone', () => verifyTransport(device.id, device.transport)) || !isCurrent()) {
                 throw new Error('Preset target could not be verified.');
             }
             return await saveLibraryPreset(api, { deviceId: target.id, physicalId: target.hardwareId,
@@ -447,7 +458,7 @@ export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
         operation = true;
         try {
             update(owner, { feedback: undefined, message: 'Checking speaker…' });
-            if (!await read(() => verifyTransport(device.id, transport)) || !canDispatch()) {
+            if (!await read('zone', () => verifyTransport(device.id, transport)) || !canDispatch()) {
                 if (sameView()) update(owner, { message: 'Playback cancelled. Target or folder could not be verified.' });
                 return;
             }
@@ -517,7 +528,7 @@ export function createPrototypeLibrary({ api, getDevice, getRelay = () => null,
                             if (command.error && (failed || !confirmed)) message += ' ' + command.error;
                             const sourceFailure = failed && (rejectedSource || !command.error) &&
                                 playbackError(latest.nowPlaying);
-                            const feedback = !provisional && (failed ? sourceFailure : confirmed)
+                            const feedback = !provisional && (failed ? sourceFailure : confirmed || outcome === 'unverified')
                                 ? { request, item, folder, status: latest, confirmed, message } : undefined;
                             update(owner, { message, feedback });
                         }
