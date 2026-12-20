@@ -50,7 +50,7 @@ function fixture(overrides = {}, onNavigate) {
         return endpoints[name](...args);
     };
     const library = createPrototypeLibrary({
-        api: { libraryServers: call('servers'), libraryRefreshServers: call('refresh'), libraryBrowse: call('browse'),
+        api: { libraryDiscover: call('discover'), libraryAddServer: call('add'), libraryServers: call('servers'), libraryRefreshServers: call('refresh'), libraryBrowse: call('browse'),
             libraryPlayChecked: call('play'), deviceNowPlaying: call('nowPlaying') },
         getDevice: () => device,
         getRelay: () => relay,
@@ -88,7 +88,7 @@ test('T02 single ready server auto-opens once, without playback', async () => {
     await f.library.refresh();
     assert.equal(f.state().message, 'Serverliste unverändert.');
     assert.equal(f.state().server, null);
-    assert.deepEqual(f.calls.at(-1), ['refresh', 'one%3A123', 'ONE']);
+    assert.deepEqual(f.calls.at(-1), ['refresh', 'one%3A123', 'ONE', 1]);
 });
 
 test('T03 multiple servers require selection, and unavailable servers cannot open', async () => {
@@ -109,7 +109,7 @@ test('T18 explicit refresh targets the owner and removes a disappeared server fr
     await f.library.refresh();
     assert.deepEqual(f.state().servers, [other]);
     assert.equal(f.state().server, null);
-    assert.deepEqual(f.calls.at(-1), ['refresh', 'one%3A123', 'ONE']);
+    assert.deepEqual(f.calls.at(-1), ['refresh', 'one%3A123', 'ONE', 1]);
 });
 
 test('T05–T07 nested browse uses opaque IDs, supports back, root, and server changes', async () => {
@@ -268,7 +268,7 @@ test('T11 explicit media play sends one guarded request and confirms newer readb
     await pending;
     assert.deepEqual(f.calls.find(([name]) => name === 'play'), ['play', 'one%3A123', {
         account: 'disk/0', location: track.location, type: 'track', name: track.name,
-    }]);
+    }, speaker().target]);
     assert.deepEqual(f.calls.slice(-3).map(([name]) => name), ['play', 'nowPlaying', 'accept']);
     assert.equal(f.state().message, 'Playback confirmed.');
     assert.equal(f.library.busy(), false);
@@ -447,6 +447,7 @@ test('T14/T20 stale revision, wrong epoch, hardware, account, location and missi
     await f.start();
     const baseline = f.reply();
     for (const change of [
+        f.reply({ nowPlaying: { ...baseline.data.status.nowPlaying, Source: 'INVALID_SOURCE' } }),
         f.reply({ nowPlayingRevision: 10 }), f.reply({ epoch: 2 }),
         { ...baseline, data: { ...baseline.data, info: { device_id: 'TWO' } } },
         f.reply({ nowPlaying: { ...baseline.data.status.nowPlaying, ContentItem: { SourceAccount: 'other/0', Location: track.location } } }),
@@ -497,7 +498,7 @@ test('T15/T22/T23 prototype integrates the existing controls and default player 
     assert.match(source('prototypeApp.js'), /at-library-controls[\s\S]*?<\$\{Controls\}[\s\S]*?<\$\{DeviceLibrary\}/);
     assert.match(source('prototypeApp.js'), /addEventListener\('popstate', onRouteChange\)/);
     assert.match(source('app.js'), /<\$\{Library\}/);
-    assert.doesNotMatch(source('prototypeLibrary.js'), /library(?:Add|Remove|Discover)|WebSocket|setInterval/);
+    assert.doesNotMatch(source('prototypeLibrary.js'), /libraryRemove|WebSocket|setInterval/);
 });
 
 test('T03/T05/T11/T13 shared Library templates render actionable server, folder and media rows', async () => {
@@ -552,47 +553,81 @@ test('T03/T05/T11/T13 shared Library templates render actionable server, folder 
     assert.ok(!f.calls.some(([name]) => name === 'play'));
 });
 
-test('filtered later page preserves native folder and offset and requires both on readback', async () => {
-    const container = { location: 'opaque/folder', offset: 73 };
-    const entry = { ...track, container };
-    for (const [location, offset, confirmed] of [[container.location, 73, true], ['other', 73, false],
-        [container.location, 0, false], [undefined, undefined, false]]) {
-        let first = true;
-        const f = fixture({ browse: () => {
-            if (!first) return page([entry], 2);
-            first = false;
-            return page([folder], 2);
-        } });
-        f.endpoints.nowPlaying = () => {
-            const response = f.reply();
-            if (location) response.data.status.nowPlaying.MediaItemContainer = {
-                Offset: offset, ContentItem: { Source: 'STORED_MUSIC', SourceAccount: 'disk/0', Location: location },
-            };
-            return response;
+
+test('open folder uses its native token and a matching NowPlaying parent, without offset', async () => {
+    const f = fixture();
+    await f.start();
+    await f.library.openFolder(folder);
+    const frame = f.state().stack.at(-1);
+    f.endpoints.nowPlaying = () => {
+        const response = f.reply();
+        response.data.status.nowPlaying.MediaItemContainer = {
+            ContentItem: { Source: 'STORED_MUSIC', SourceAccount: 'disk/0', Location: folder.location },
         };
-        await f.start();
-        await f.library.loadMore();
-        const [selected] = filterLibraryEntries(f.state().entries, 'Track');
-        await f.play(selected);
-        assert.deepEqual(f.calls.find(([name]) => name === 'play')[2].container, container);
-        assert.equal(f.calls.some(([name]) => name === 'accept'), confirmed);
-    }
+        return response;
+    };
+    await f.library.playFolder(frame, () => false);
+    assert.deepEqual(f.calls.find(([name]) => name === 'play'), ['play', speaker().target.id,
+        { account: 'disk/0', location: folder.location, type: 'dir', name: folder.name }, speaker().target]);
+    assert.equal(f.state().message, 'Playback confirmed.');
+    await f.library.navTo(0);
+    await f.library.playFolder(frame, () => false);
+    assert.equal(f.calls.filter(([name]) => name === 'play').length, 1);
 });
 
-test('explicit refresh cannot replace a newer device epoch or notify a relay', async () => {
-    const delayed = deferred();
-    const f = fixture({ refresh: () => delayed.promise });
+test('same titles never share artist data or send a parent offset', async () => {
+    const bare = { ...track, container: { location: 'parent', offset: 73 } };
+    const f = fixture({ browse: () => page([bare, { ...track, location: 'other', artistName: 'Artist' }]) });
     await f.start();
-    const request = f.library.refresh();
-    f.set(speaker('one', 2));
-    await tick();
-    delayed.resolve(ok({ servers: [other], refreshed: true }));
-    await request;
-    assert.deepEqual(f.state().servers, [disk]);
-    f.setRelay(speaker('two'));
-    f.set({ id: 'one', reach: 'Offline' });
-    await tick();
-    await f.library.refresh();
-    assert.equal(f.calls.filter(([name]) => name === 'refresh').length, 1);
-    assert.ok(f.calls.some(([name, id]) => name === 'servers' && id === 'two%3A123'));
+    assert.equal(f.state().entries[0].artistName, undefined);
+    await f.play(bare);
+    assert.equal('container' in f.calls.find(([name]) => name === 'play')[2], false);
+});
+
+test('discovery and registration are explicit and scoped to the current speaker', async () => {
+    const f = fixture({ servers: () => ok([]), discover: () => ok([disk]), add: () => ok({}) });
+    await f.start();
+    await f.library.discover();
+    await f.library.register(disk, () => false);
+    assert.deepEqual(f.calls.map(c => c[0]), ['servers', 'discover', 'zone', 'add', 'servers']);
+    assert.deepEqual(f.calls[3], ['add', speaker().target.id, { udn: disk.udn, name: disk.name }, speaker().target]);
+    await f.library.discover();
+    f.set(speaker('two'));
+    await f.library.register(disk, () => false);
+    assert.equal(f.calls.filter(c => c[0] === 'add').length, 1);
+});
+
+test('native selection binds the speaker and epoch without changing legacy endpoints', async t => {
+    const { api } = await import('../static/js/api.js');
+    const requests = [];
+    t.mock.method(globalThis, 'fetch', async (url, opts) => {
+        requests.push([url, opts]);
+        return { ok: true, status: 200, json: async () => ok({}) };
+    });
+    const target = speaker().target;
+    const item = { account: 'disk/0', type: 'track', location: track.location };
+    await api.libraryPlayChecked(target.id, item, target);
+    assert.equal(requests[0][0], '/api/control/devices/one%3A123/library/play');
+    assert.deepEqual(JSON.parse(requests[0][1].body), item);
+    assert.equal(requests[0][1].headers['X-AfterTouch-Settings-Target'], 'ONE');
+    assert.equal(requests[0][1].headers['X-Library-Epoch'], '1');
+    await api.libraryPlay('one', { location: 'native' });
+    await api.radioBrowserPlayChecked('one', { name: 'Radio' });
+    await api.devicePresets('one');
+    await api.volume('one', 23);
+    await api.selectSource('one', 'AUX');
+    assert.deepEqual(requests.slice(1).map(([url]) => url), [
+        'library/play', 'providers/radiobrowser/play', 'presets', 'volume/23', 'action/source',
+    ].map(path => '/api/control/devices/one/' + path));
+});
+
+test('old CDS history and stale speaker epochs cannot supply native folder tokens', async () => {
+    for (const nativeIdentity of [undefined, 'one0']) {
+        const f = fixture();
+        f.set(speaker(), { nativeIdentity, udn: disk.udn, stack: [{ location: 'cds-id' }] });
+        await tick();
+        assert.equal(f.calls.at(-1)[2].location, '');
+        await f.library.playFolder(f.state().stack.at(-1), () => false);
+        assert.equal(f.calls.length, 2);
+    }
 });

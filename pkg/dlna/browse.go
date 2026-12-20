@@ -92,47 +92,6 @@ func (it Item) IsAudioItem() bool {
 	return true
 }
 
-// BrowseFolder reads one folder, failing atomically on inconsistent pages.
-// Returned counts all objects, including items without playable audio.
-func BrowseFolder(ctx context.Context, srv discovery.MediaServer, id string) (BrowseResult, error) {
-	var out BrowseResult
-	seen := make(map[string]bool)
-	for page := 0; page < 100; page++ {
-		part, err := Browse(ctx, srv, id, out.Returned, 100)
-		if err != nil {
-			return BrowseResult{}, err
-		}
-		if page == 0 {
-			out.TotalMatches, out.UpdateID = part.TotalMatches, part.UpdateID
-		} else if part.TotalMatches != out.TotalMatches || part.UpdateID != out.UpdateID {
-			return BrowseResult{}, fmt.Errorf("dlna: folder changed during browse")
-		}
-		for _, entry := range part.Entries {
-			var key string
-			if entry.Folder != nil {
-				key = entry.Folder.ID
-			} else {
-				key = entry.Track.ID
-			}
-			if seen[key] {
-				return BrowseResult{}, fmt.Errorf("dlna: repeated object %q", key)
-			}
-			seen[key] = true
-		}
-		out.Entries = append(out.Entries, part.Entries...)
-		out.Items = append(out.Items, part.Items...)
-		out.Containers = append(out.Containers, part.Containers...)
-		out.Returned += part.Returned
-		if out.Returned == out.TotalMatches {
-			return out, nil
-		}
-		if part.Returned == 0 {
-			return BrowseResult{}, fmt.Errorf("dlna: browse made no progress")
-		}
-	}
-	return BrowseResult{}, fmt.Errorf("dlna: folder exceeds page limit")
-}
-
 // Browse calls ContentDirectory:Browse on srv and returns one page of results.
 // objectID "0" is the server root. start is the page offset, count the page
 // size (0 defaults to 50 on the caller side so the request is always bounded).

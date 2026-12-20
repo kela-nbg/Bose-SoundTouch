@@ -2,11 +2,8 @@
 package soundtouchweb
 
 import (
-	"context"
 	"encoding/json"
-	"encoding/xml"
 	"errors"
-	"io"
 	"log"
 	"net"
 	"net/http"
@@ -17,7 +14,6 @@ import (
 	"time"
 
 	"github.com/gesellix/bose-soundtouch/pkg/client"
-	"github.com/gesellix/bose-soundtouch/pkg/dlna"
 	"github.com/gesellix/bose-soundtouch/pkg/models"
 	"github.com/gesellix/bose-soundtouch/pkg/service/soundtouchweb/webtypes"
 	"github.com/go-chi/chi/v5"
@@ -764,7 +760,6 @@ func (app *WebApp) ConnectDeviceWebSocket(deviceID string, conn *webtypes.Device
 	// Tracks the last now_playing source seen so a speaker stuck reporting an
 	// error source is logged once per transition into it, not on every event.
 	var prevSource string
-	diagnostic := make(chan struct{}, 1)
 
 	for {
 		// Stop if the device was removed from the registry (conn.Close()).
@@ -818,17 +813,6 @@ func (app *WebApp) ConnectDeviceWebSocket(deviceID string, conn *webtypes.Device
 				sanitizeLog(event.Error.Severity), at.UnixMilli(),
 				sanitizeLog(strings.TrimSpace(event.Error.Text)),
 			)
-			if event.DeviceID == "" || !speakerConnectionEventMatches(conn, event.DeviceID) {
-				return
-			}
-			select {
-			case diagnostic <- struct{}{}:
-				go func() {
-					defer func() { <-diagnostic }()
-					app.logDLNAEvidence(deviceID, conn, at)
-				}()
-			default:
-			}
 		})
 
 		// balanceUpdated carries no payload — it is a signal to re-read, not
@@ -964,99 +948,12 @@ func (app *WebApp) ConnectDeviceWebSocket(deviceID string, conn *webtypes.Device
 	}
 }
 
-// Only failed sessions have stopped observing the renderer. Leave active
-// ownership and URI verification to the existing DLNA monitor.
-func (app *WebApp) releaseFailedDLNA(
-	id string,
-	conn *webtypes.DeviceConnection,
-	event *models.NowPlayingUpdatedEvent,
-	v dlna.Playback,
-) {
-	now := &event.NowPlaying
-	switch now.Source {
-	case "RADIO_BROWSER", "TUNEIN", "LOCAL_INTERNET_RADIO", "SPOTIFY", "BLUETOOTH", "AUX",
-		"AMAZON", "PANDORA", "IHEARTRADIO", "DEEZER", "STORED_MUSIC", "AIRPLAY":
-	default:
-		return
-	}
-
-	if conn == nil || v.State != dlna.Failed || v.Epoch <= 0 ||
-		v.Device == "" || settingsTargetIdentity(conn) != v.Device ||
-		(now.DeviceID == "" && event.DeviceID == "") ||
-		(now.DeviceID != "" && now.DeviceID != v.Device) ||
-		(event.DeviceID != "" && event.DeviceID != v.Device) {
-		return
-	}
-
-	current := func() bool {
-		app.devicesMu.RLock()
-		defer app.devicesMu.RUnlock()
-		select {
-		case <-conn.Done():
-			return false
-		default:
-		}
-		status := conn.Status()
-		return app.devices[id] == conn && status != nil && status.Epoch == v.Epoch && status.NowPlaying == now &&
-			settingsTargetIdentity(conn) == v.Device
-	}
-
-	// Events have no timestamp. Confirm independently without holding the
-	// registry or session lock, then fence the result against newer commands.
-	if conn.Client == nil || !current() {
-		return
-	}
-	snapshot, failed := dlnaSession.FailedSnapshot()
-	if !failed || snapshot.Generation != v.Generation || snapshot.Device != v.Device || snapshot.Epoch != v.Epoch {
-		return
-	}
-	reader := &http.Client{
-		Timeout:       2 * time.Second,
-		Transport:     &http.Transport{DisableKeepAlives: true},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	resp, err := reader.Get(conn.Client.BaseURL() + "/now_playing")
-	if err != nil {
-		return
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return
-	}
-	const limit = 256 << 10
-	body, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
-	var live models.NowPlaying
-	if err != nil || len(body) > limit || xml.Unmarshal(body, &live) != nil ||
-		live.DeviceID != v.Device || live.Source != now.Source ||
-		!matchesNativeIdentity(now, &live) {
-		return
-	}
-	dlnaSession.SourceChangedIf(v.Generation, current)
-}
-
-func matchesNativeIdentity(event, live *models.NowPlaying) bool {
-	matches := func(expected, actual string) bool { return expected == "" || expected == actual }
-	if !matches(event.SourceAccount, live.SourceAccount) ||
-		!matches(event.StationLocation, live.StationLocation) ||
-		!matches(event.StationName, live.StationName) {
-		return false
-	}
-	item := event.ContentItem
-	if item == nil {
-		return true
-	}
-	return live.ContentItem != nil && matches(item.Source, live.ContentItem.Source) &&
-		matches(item.SourceAccount, live.ContentItem.SourceAccount) &&
-		matches(item.Location, live.ContentItem.Location)
-}
-
 func (app *WebApp) handleNowPlayingUpdatedEvent(
 	deviceID string,
 	conn *webtypes.DeviceConnection,
 	previousSource string,
 	event *models.NowPlayingUpdatedEvent,
 ) string {
-	view, failed := dlnaSession.FailedSnapshot()
 	activity := time.Now()
 	nowPlaying := &event.NowPlaying
 
@@ -1078,9 +975,6 @@ func (app *WebApp) handleNowPlayingUpdatedEvent(
 	}
 
 	app.applyNowPlayingEvent(conn, nowPlaying)
-	if failed {
-		app.releaseFailedDLNA(deviceID, conn, event, view)
-	}
 	conn.MarkEventStreamActivity(activity)
 
 	return nowPlaying.Source
@@ -1608,68 +1502,4 @@ func (app *WebApp) writeDeviceWebSocketUpdate(
 			},
 		})
 	})
-}
-
-// logDLNAEvidence samples only the reporting speaker. These observations never
-// enter session ownership, end detection or command handling.
-func (app *WebApp) logDLNAEvidence(id string, conn *webtypes.DeviceConnection, at time.Time) {
-	view := dlnaSession.Snapshot()
-	hardware := settingsTargetIdentity(conn)
-	if hardware == "" || view.Device != hardware || view.State != dlna.Playing ||
-		view.Index < 0 || view.Index >= len(view.Tracks) {
-		return
-	}
-
-	ctx, cancel := context.WithDeadline(context.Background(), at.Add(4*time.Second))
-	defer cancel()
-
-	renderer := boseRenderer{Client: conn.Client, identity: hardware, verify: func() error {
-		current, ok := app.GetDevice(id)
-		now := dlnaSession.Snapshot()
-		if !ok || current != conn || now.Device != hardware || now.Generation != view.Generation ||
-			now.Epoch != view.Epoch || now.Index != view.Index || ctx.Err() != nil {
-			return dlna.ErrOwnership
-		}
-		return nil
-	}}
-	uri := view.Tracks[view.Index].StreamURL
-	var previous dlna.Reading
-	for sample := 0; sample < 2; sample++ {
-		reading, err := renderer.ReadPlayback(ctx)
-		if err != nil {
-			log.Printf("Speaker %s error at=%d DLNA read unavailable", sanitizeLog(id), at.UnixMilli())
-			return
-		}
-		log.Printf("Speaker %s error at=%d elapsed_ms=%d DLNA source=%s state=%s status=%s matching_uri=%t position=%d evidence=%s",
-			sanitizeLog(id), at.UnixMilli(), time.Since(at).Milliseconds(), sanitizeLog(reading.Source),
-			sanitizeLog(reading.State), sanitizeLog(reading.Status), uri != "" && reading.URI == uri,
-			reading.Position, dlnaEvidence(previous, reading, uri))
-		if sample != 0 || reading.ForeignSource() || reading.Status != "OK" ||
-			reading.State != "PLAYING" || reading.URI != uri || uri == "" {
-			return
-		}
-		previous = reading
-		select {
-		case <-ctx.Done():
-			return
-		case <-conn.Done():
-			return
-		case <-time.After(time.Second):
-		}
-	}
-}
-
-func dlnaEvidence(previous, current dlna.Reading, uri string) string {
-	switch {
-	case current.ForeignSource():
-		return "source-changed"
-	case current.Status == "ERROR_OCCURRED":
-		return "transport-error"
-	case uri != "" && current.URI == uri && previous.URI == uri &&
-		current.State == "PLAYING" && current.Status == "OK" &&
-		previous.Position >= 0 && current.Position > previous.Position:
-		return "progressing"
-	default:
-		return "inconclusive"
-	}
 }

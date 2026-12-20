@@ -7,7 +7,7 @@ import {
     radioProviderLinks, radioProviders,
 } from './prototypeRadio.js';
 import { DeviceLibrary } from './components/Library.js';
-import { createDLNAController, dlnaActions, dlnaMetadata, createPrototypeLibrary, libraryPlaybackReason } from './prototypeLibrary.js';
+import { createPrototypeLibrary, libraryPlaybackReason } from './prototypeLibrary.js';
 import { SourceIcon } from './sourceIcons.js';
 import { mergeDevicesSnapshot, mergeStatusUpdate } from './app.js';
 import { artworkURL, devices as cards, readPrototypeConfig, sources as baseSources, startPrototypeLiveState } from './prototypeData.js';
@@ -55,22 +55,8 @@ function Reachability({ device }) {
     </span>`;
 }
 
-let dlna, pollTimer;
-
-function sessionFor(device) {
-    const view = dlna?.state();
-    return view?.track && view.device === device.target?.hardwareId &&
-        Number.isSafeInteger(view.epoch) && view.epoch > 0 && view.epoch === device.target.status?.epoch ? view : null;
-}
-
 function Playback({ device }) {
-    const view = device.target && sessionFor(device);
-    const track = view?.track;
-    const { title, artist, album, station, artwork, source, playStatus } = track ? {
-        title: track.name, artist: dlnaMetadata(track), source: 'UPNP',
-        artwork: artworkURL({ Art: { URL: track.art } }),
-        playStatus: ({ playing: 'Läuft', paused: 'Pausiert', stopped: 'Gestoppt', error: 'Fehler' })[view.state],
-    } : device.playback;
+    const { title, artist, album, station, artwork, source, playStatus } = device.playback;
     const sourceName = sources.find(({ type }) => type === source)?.name || sourceLabel(source);
     const status = playLabels[playStatus] || playStatus;
 
@@ -81,7 +67,7 @@ function Playback({ device }) {
             ${artist && html`<div class="at-muted">${artist}</div>`}
             ${album && html`<div class="at-muted">${album}</div>`}
             ${station && station !== title && html`<div class="at-muted">${station}</div>`}
-            ${source && source !== 'STANDBY' && html`<div class="at-source">
+            ${source && source !== 'STANDBY' && source !== 'INVALID_SOURCE' && html`<div class="at-source">
                 <${SourceIcon} source=${source} className="at-icon" />${sourceName}
             </div>`}
             ${status && status !== title && html`<div class="at-muted">${status}</div>`}
@@ -148,12 +134,10 @@ function Controls({ device, transports }) {
     const transport = transports[route?.cardId];
     const leader = getDevice(route?.cardId);
     const controllers = Object.values(transports);
-    const busy = dlna.busy() || sourceState?.busy || library.busy() || radio.busy() || transport?.busy || controllers.some(controller =>
+    const busy = sourceState?.busy || library.busy() || radio.busy() || transport?.busy || controllers.some(controller =>
         controller.isGroupBusy() || (route?.group && controller.busy));
-    const view = device.target && sessionFor(device);
-    const actions = view ? (libraryPlaybackReason(device) ? {} : dlnaActions(view)) : { ...transport?.actions };
-    const message = view ? dlna.message() || [view.shuffle ? 'Zufall an' : 'Zufall aus',
-        ['Wiederholung aus', 'Alle wiederholen', 'Einen Titel wiederholen'][view.repeat]].join(' · ') : transport?.text || (!route ? 'Steuerung nicht verfügbar' : '');
+    const actions = { ...transport?.actions };
+    const message = transport?.text || (!route ? 'Steuerung nicht verfügbar' : '');
     actions.mute = muteAction(device.target, route);
     const buttons = [
         ['previous', 'Previous'], ['toggle', actions.toggle?.action === 'pause' ? 'Pause' : 'Play'],
@@ -175,12 +159,6 @@ function Controls({ device, transports }) {
                     const latest = getDevice(device.id)?.transport;
                     if (sourceState?.busy || library.busy() || radio.busy() || latest?.identity !== route?.identity ||
                         controllers.some(controller => controller.isGroupBusy() || (route?.group && controller.isBusy()))) return;
-                    if (view && name !== 'mute') {
-                        if (!libraryPlaybackReason(getDevice(device.id))) {
-                            dlna.run(device.target, { generation: view.generation, action: actions[name].action });
-                        }
-                        return;
-                    }
                     transport?.run(latest, name, actions[name], device.id);
                 }}>
                 <svg class="at-control-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
@@ -354,6 +332,23 @@ function Detail({ device, transports }) {
         </div>`;
 }
 
+function LibraryActions({ device, transportBusy }) {
+    const state = library.state();
+    if (!state?.identity || state.identity !== device.target?.identity || state.cardId !== device.id) return null;
+    const disabled = state.loading || state.refreshing || library.busy() || transportBusy() || Boolean(libraryPlaybackReason(device));
+    const folder = state.stack.at(-1);
+    if (state.server) return folder?.location && html`
+        <button type="button" class="btn-secondary" disabled=${disabled || Boolean(state.error)}
+            onClick=${() => library.playFolder(folder, transportBusy)}>Ordner abspielen · ${folder.label}</button>`;
+    return html`<div class="at-library-nav">
+        <button type="button" class="btn-secondary" disabled=${disabled}
+            onClick=${library.discover}>Server suchen</button>
+        ${state.found?.map(server => html`<button type="button" key=${server.udn} class="btn-secondary"
+            disabled=${disabled} onClick=${() => library.register(server, transportBusy)}>
+            ${server.name || server.udn} hinzufügen</button>`)}
+    </div>`;
+}
+
 function SourceControls({ device, transports }) {
     return html`<details class="at-panel at-library-controls">
         <summary>Wiedergabe & Lautstärke</summary>
@@ -450,7 +445,7 @@ function Prototype() {
         [second.id]: usePrototypeTransport(getDevice(second.id), () => getDevice(second.id), acceptReadback, verifyTransport),
     };
     const route = resolveRoute(location.hash, devices, sources);
-    const transportBusy = () => dlna.busy() || sourceState?.busy || Object.values(transports).some(controller => controller.isBusy());
+    const transportBusy = () => sourceState?.busy || Object.values(transports).some(controller => controller.isBusy());
     const radioView = radio.state();
     const missingDevice = route.level === 0 &&
         location.hash.startsWith('#/devices/');
@@ -469,6 +464,7 @@ function Prototype() {
                 ${route.source.id === 'library' ? html`
                     <${SourceControls} device=${route.device} transports=${transports} />
                     <section class="at-panel at-library-panel">
+                        <${LibraryActions} device=${route.device} transportBusy=${transportBusy} />
                         <${DeviceLibrary} library=${library} device=${route.device}
                             playbackReason=${libraryPlaybackReason(route.device)} transportBusy=${transportBusy} />
                     </section>` : radioView ? html`
@@ -552,14 +548,7 @@ function start() {
         onChange: showRoute,
         onReadback: acceptReadback,
     })]));
-    dlna = createDLNAController(api, () => { if (stopLiveState) showRoute(); });
-    const controller = dlna;
-    async function pollSession() {
-        await controller.refresh();
-        if (dlna === controller && stopLiveState) pollTimer = setTimeout(pollSession, 1500);
-    }
     library = createPrototypeLibrary({
-        dlna,
         api, getDevice: currentLibraryDevice, verifyTransport, acceptReadback,
         getRelay: cardId => devices.find(device =>
             device.id !== cardId && device.reach === 'Online' && device.target)?.target,
@@ -589,7 +578,6 @@ function start() {
             showRoute();
         },
     });
-    pollSession();
     previousScrollRestoration = history.scrollRestoration;
     history.scrollRestoration = 'manual';
     window.addEventListener('hashchange', onRouteChange);
@@ -600,8 +588,6 @@ function start() {
 
 window.addEventListener('pagehide', () => {
     recordScroll();
-    clearTimeout(pollTimer);
-    dlna?.dispose();
     stopLiveState?.();
     stopLiveState = undefined;
     library.sync(null);
