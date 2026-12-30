@@ -16,7 +16,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -30,9 +29,8 @@ import (
 )
 
 // diagnosticReport is the structured summary included as diagnostic.json
-// inside the encrypted archive. Raw datastore XML files are added verbatim
-// alongside it so the maintainer can compare on-disk state with what the
-// service serves.
+// inside the encrypted archive. Redacted datastore XML accompanies it for
+// comparison with the service responses.
 type diagnosticReport struct {
 	GeneratedAt         string               `json:"generated_at"`
 	ServiceVersion      map[string]string    `json:"service_version"`
@@ -86,14 +84,12 @@ type presetDiagnostic struct {
 }
 
 // HandleExportDiagnostic builds a tar.gz archive containing a structured JSON
-// summary plus the raw datastore XML files verbatim, encrypts the archive with
-// the maintainer's embedded SSH public key (age/agessh), and returns it as a
-// downloadable .age file. Credentials and authentication tokens are
-// intentionally excluded from the JSON summary; XML files are included as-is.
+// summary and diagnostic attachments, redacts the archive entries, and
+// returns it as a .age file encrypted for the maintainer.
 func (s *Server) HandleExportDiagnostic(w http.ResponseWriter, _ *http.Request) {
 	archive, err := s.buildDiagnosticArchive()
 	if err != nil {
-		log.Printf("[Export] build archive: %v", err)
+		log.Print("[Export] build archive failed")
 		writeJSONError(w, http.StatusInternalServerError, "failed to build diagnostic archive")
 
 		return
@@ -101,7 +97,7 @@ func (s *Server) HandleExportDiagnostic(w http.ResponseWriter, _ *http.Request) 
 
 	encrypted, err := export.EncryptDiagnostic(archive)
 	if err != nil {
-		log.Printf("[Export] encrypt: %v", err)
+		log.Print("[Export] encrypt archive failed")
 		writeJSONError(w, http.StatusInternalServerError, "failed to encrypt diagnostic archive")
 
 		return
@@ -114,13 +110,13 @@ func (s *Server) HandleExportDiagnostic(w http.ResponseWriter, _ *http.Request) 
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filename))
 
 	if _, err := w.Write(encrypted); err != nil {
-		log.Printf("[Export] write response: %v", err)
+		log.Print("[Export] write response failed")
 	}
 }
 
 // buildDiagnosticArchive returns a gzipped tar archive containing:
 //   - diagnostic.json  — structured health/device summary
-//   - datastore/accounts/{account}/devices/{device}/*.xml  — raw XML verbatim
+//   - datastore/accounts/{account}/devices/{device}/*.xml  — redacted XML
 //   - http/service/...  — HTTP responses from the local service endpoints
 //   - http/speaker/...  — HTTP responses from each speaker's local API (port 8090)
 //   - system/ca.pem     — service CA certificate (if configured)
@@ -128,71 +124,41 @@ func (s *Server) HandleExportDiagnostic(w http.ResponseWriter, _ *http.Request) 
 //   - settings.json     — service settings with secrets redacted
 //   - env.txt           — filtered process environment
 func (s *Server) buildDiagnosticArchive() ([]byte, error) {
+	return writeDiagnosticArchive(func(tw *tar.Writer) error {
+		redirectCfgs := s.collectSpeakerRedirectConfig(tw)
+		if err := s.addDiagnosticReport(tw, redirectCfgs); err != nil {
+			return err
+		}
+
+		devices, err := s.ds.ListAllDevices()
+		if err != nil {
+			log.Print("[Export] list devices failed")
+		}
+
+		s.addDatastoreXML(tw, devices)
+		client := diagHTTPClient()
+		s.addServiceHTTP(tw, client, devices)
+		s.addSpeakerHTTP(tw, client, devices)
+		addSpeakerSSH(tw, devices)
+		s.addSystemFiles(tw)
+		s.addServiceLog(tw)
+		s.addSettingsJSON(tw)
+		s.addActivityLog(tw)
+		addEnvVars(tw)
+
+		return nil
+	})
+}
+
+func writeDiagnosticArchive(collect func(*tar.Writer) error) ([]byte, error) {
 	var buf bytes.Buffer
 
 	gz := gzip.NewWriter(&buf)
 	tw := tar.NewWriter(gz)
 
-	// Collect speaker redirect config first (SSH-preferred, telnet fallback);
-	// it writes raw artifacts into the archive and feeds parsed URLs +
-	// provenance into the JSON report below.
-	redirectCfgs := s.collectSpeakerRedirectConfig(tw)
-
-	report := s.buildDiagnosticReport(redirectCfgs)
-
-	jsonBytes, err := json.MarshalIndent(report, "", "  ")
-	if err != nil {
-		return nil, fmt.Errorf("marshal summary: %w", err)
+	if err := collect(tw); err != nil {
+		return nil, err
 	}
-
-	if addErr := addTarBytes(tw, "diagnostic.json", jsonBytes); addErr != nil {
-		return nil, fmt.Errorf("add diagnostic.json: %w", addErr)
-	}
-
-	devices, err := s.ds.ListAllDevices()
-	if err != nil {
-		log.Printf("[Export] list devices: %v", err)
-	}
-
-	for i := range devices {
-		dev := &devices[i]
-		dir := s.ds.AccountDeviceDir(dev.AccountID, dev.DeviceID)
-
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			log.Printf("[Export] read dir %s: %v", sanitizeLog(dir), err)
-
-			continue
-		}
-
-		for _, entry := range entries {
-			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".xml") {
-				continue
-			}
-
-			data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
-			if err != nil {
-				log.Printf("[Export] read %s: %v", sanitizeLog(entry.Name()), err)
-
-				continue
-			}
-
-			archivePath := "datastore/accounts/" + dev.AccountID + "/devices/" + dev.DeviceID + "/" + entry.Name()
-			if err := addTarBytes(tw, archivePath, data); err != nil {
-				log.Printf("[Export] add %s: %v", sanitizeLog(archivePath), err)
-			}
-		}
-	}
-
-	client := diagHTTPClient()
-	s.addServiceHTTP(tw, client, devices)
-	s.addSpeakerHTTP(tw, client, devices)
-	addSpeakerSSH(tw, devices)
-	s.addSystemFiles(tw)
-	s.addServiceLog(tw)
-	s.addSettingsJSON(tw)
-	s.addActivityLog(tw)
-	addEnvVars(tw)
 
 	if err := tw.Close(); err != nil {
 		return nil, fmt.Errorf("close tar: %w", err)
@@ -205,6 +171,47 @@ func (s *Server) buildDiagnosticArchive() ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+func (s *Server) addDiagnosticReport(tw *tar.Writer, redirectCfgs map[string]*redirectConfig) error {
+	data, err := json.MarshalIndent(s.buildDiagnosticReport(redirectCfgs), "", "  ")
+	if err != nil {
+		return fmt.Errorf("marshal summary: %w", err)
+	}
+
+	return addTarBytes(tw, "diagnostic.json", data)
+}
+
+func (s *Server) addDatastoreXML(tw *tar.Writer, devices []models.ServiceDeviceInfo) {
+	for i := range devices {
+		dev := &devices[i]
+		dir := s.ds.AccountDeviceDir(dev.AccountID, dev.DeviceID)
+
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			log.Print("[Export] read datastore directory failed")
+
+			continue
+		}
+
+		for _, entry := range entries {
+			if !entry.Type().IsRegular() || !strings.EqualFold(filepath.Ext(entry.Name()), ".xml") {
+				continue
+			}
+
+			data, err := os.ReadFile(filepath.Join(dir, entry.Name()))
+			if err != nil {
+				log.Print("[Export] read datastore XML failed")
+
+				continue
+			}
+
+			archivePath := "datastore/accounts/" + dev.AccountID + "/devices/" + dev.DeviceID + "/" + entry.Name()
+			if err := addTarBytes(tw, archivePath, data); err != nil {
+				log.Print("[Export] add diagnostic entry failed")
+			}
+		}
+	}
+}
+
 // diagHTTPClient returns an HTTP client suited for internal diagnostic fetches:
 // short timeout and TLS verification skipped so it can call the service's own
 // HTTPS endpoint without the CA being trusted by the host OS.
@@ -212,7 +219,10 @@ func diagHTTPClient() *http.Client {
 	return &http.Client{
 		Timeout: 5 * time.Second,
 		Transport: &http.Transport{
-			TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec
+			TLSClientConfig: &tls.Config{
+				MinVersion:         tls.VersionTLS12,
+				InsecureSkipVerify: true, //nolint:gosec // The internal certificate may not be trusted by the host.
+			},
 		},
 	}
 }
@@ -236,13 +246,13 @@ func (s *Server) addServiceHTTP(tw *tar.Writer, client *http.Client, devices []m
 	tryAdd := func(archivePath, url string) {
 		data, err := diagFetch(client, url)
 		if err != nil {
-			log.Printf("[Export] fetch %s: %v", sanitizeLog(url), err)
+			log.Print("[Export] fetch service endpoint failed")
 
 			return
 		}
 
 		if err := addTarBytes(tw, archivePath, data); err != nil {
-			log.Printf("[Export] add %s: %v", sanitizeLog(archivePath), err)
+			log.Print("[Export] add diagnostic entry failed")
 		}
 	}
 
@@ -301,14 +311,14 @@ func (s *Server) addSpeakerHTTP(tw *tar.Writer, client *http.Client, devices []m
 		for _, ep := range endpoints {
 			data, err := diagFetch(client, speakerBase+"/"+ep)
 			if err != nil {
-				log.Printf("[Export] speaker %s /%s: %v", sanitizeLog(id), ep, err)
+				log.Print("[Export] fetch speaker endpoint failed")
 
 				continue
 			}
 
 			archivePath := "http/speaker/" + id + "/" + ep + ".xml"
 			if err := addTarBytes(tw, archivePath, data); err != nil {
-				log.Printf("[Export] add %s: %v", sanitizeLog(archivePath), err)
+				log.Print("[Export] add diagnostic entry failed")
 			}
 		}
 	}
@@ -330,7 +340,7 @@ var speakerSSHPaths = []string{
 	// and what it had before migration. (The live marge/BMX URL config in
 	// SoundTouchSdkPrivateCfg.xml is handled by collectSpeakerRedirectConfig,
 	// which also parses it and has a telnet fallback; its .original backup is
-	// a plain raw pull here, showing the pre-migration Bose URLs.)
+	// included here to show the pre-migration Bose URLs.)
 	"/opt/Bose/etc/SoundTouchSdkPrivateCfg.xml.original", // pre-migration URL config backup
 	"/etc/hosts",                // deprecated hosts-migration redirect or manual edits
 	"/etc/hosts.original",       // factory backup, if the hosts method was ever used
@@ -437,14 +447,14 @@ func addSpeakerSSH(tw *tar.Writer, devices []models.ServiceDeviceInfo) {
 		for _, remotePath := range speakerSSHPaths {
 			data, err := sc.ReadFile(remotePath)
 			if err != nil {
-				log.Printf("[Export] SSH %s %s: %v", sanitizeLog(id), remotePath, err)
+				log.Print("[Export] read speaker file over SSH failed")
 
 				continue
 			}
 
 			archivePath := "ssh/speaker/" + id + remotePath
 			if err := addTarBytes(tw, archivePath, data); err != nil {
-				log.Printf("[Export] add %s: %v", sanitizeLog(archivePath), err)
+				log.Print("[Export] add diagnostic entry failed")
 			}
 		}
 
@@ -459,27 +469,27 @@ func addSpeakerSSH(tw *tar.Writer, devices []models.ServiceDeviceInfo) {
 		} {
 			out, err := sc.Run(cmd)
 			if err != nil && strings.TrimSpace(out) == "" {
-				log.Printf("[Export] SSH %s %q: %v", sanitizeLog(id), cmd, err)
+				log.Print("[Export] read speaker diagnostics over SSH failed")
 
 				continue
 			}
 
 			archivePath := "ssh/speaker/" + id + "/" + filename
 			if err := addTarBytes(tw, archivePath, []byte(out)); err != nil {
-				log.Printf("[Export] add %s: %v", sanitizeLog(archivePath), err)
+				log.Print("[Export] add diagnostic entry failed")
 			}
 		}
 
 		// Syslog: fetch raw, strip 127.0.0.1 noise, then keep only the last speakerLogWindow.
 		rawLog, logErr := sc.Run("logread 2>/dev/null | grep -v '127.0.0.1'")
 		if logErr != nil && strings.TrimSpace(rawLog) == "" {
-			log.Printf("[Export] SSH %s logread: %v", sanitizeLog(id), logErr)
+			log.Print("[Export] read speaker log over SSH failed")
 		} else {
 			filtered := filterSpeakerLog(rawLog, speakerLogWindow)
 			archivePath := "ssh/speaker/" + id + "/logread.txt"
 
 			if addErr := addTarBytes(tw, archivePath, []byte(filtered)); addErr != nil {
-				log.Printf("[Export] add %s: %v", sanitizeLog(archivePath), addErr)
+				log.Print("[Export] add diagnostic entry failed")
 			}
 		}
 	}
@@ -525,15 +535,15 @@ func readTelnetSystemConfig(ip string) (string, bool) {
 // TuneIn/RadioBrowser select reaches AfterTouch or escapes to the dead Bose
 // cloud. It prefers the persisted SoundTouchSdkPrivateCfg.xml over SSH; when
 // SSH is unavailable it falls back to `getpdo CurrentSystemConfiguration` over
-// telnet (the same channel the telnet migration uses). Raw artifacts are
-// written into the archive; parsed URLs + provenance are returned keyed by
+// telnet (the same channel the telnet migration uses). Redacted artifacts
+// are written into the archive; parsed URLs + provenance are returned keyed by
 // device ID for inclusion in diagnostic.json.
 func (s *Server) collectSpeakerRedirectConfig(tw *tar.Writer) map[string]*redirectConfig {
 	out := map[string]*redirectConfig{}
 
 	devices, err := s.ds.ListAllDevices()
 	if err != nil {
-		log.Printf("[Export] redirect config: list devices: %v", err)
+		log.Print("[Export] list devices for redirect config failed")
 
 		return out
 	}
@@ -556,7 +566,7 @@ func (s *Server) collectSpeakerRedirectConfig(tw *tar.Writer) map[string]*redire
 		if data, rerr := sc.ReadFile(setup.SoundTouchSdkPrivateCfgPath); rerr == nil {
 			archivePath := "ssh/speaker/" + id + setup.SoundTouchSdkPrivateCfgPath
 			if aerr := addTarBytes(tw, archivePath, data); aerr != nil {
-				log.Printf("[Export] add %s: %v", sanitizeLog(archivePath), aerr)
+				log.Print("[Export] add diagnostic entry failed")
 			}
 
 			var cfg setup.PrivateCfg
@@ -567,7 +577,7 @@ func (s *Server) collectSpeakerRedirectConfig(tw *tar.Writer) map[string]*redire
 				rc.SwUpdateURL = cfg.SwUpdateUrl
 				rc.BmxRegistryURL = cfg.BmxRegistryUrl
 			} else {
-				log.Printf("[Export] parse %s for %s: %v", setup.SoundTouchSdkPrivateCfgPath, sanitizeLog(id), xerr)
+				log.Print("[Export] parse speaker redirect config failed")
 			}
 		}
 
@@ -576,7 +586,7 @@ func (s *Server) collectSpeakerRedirectConfig(tw *tar.Writer) map[string]*redire
 			if raw, ok := readTelnetSystemConfig(dev.IPAddress); ok {
 				archivePath := "telnet/speaker/" + id + "/system-configuration.txt"
 				if aerr := addTarBytes(tw, archivePath, []byte(raw)); aerr != nil {
-					log.Printf("[Export] add %s: %v", sanitizeLog(archivePath), aerr)
+					log.Print("[Export] add diagnostic entry failed")
 				}
 
 				if fields := setup.ParseGetpdoConfig(raw); len(fields) > 0 {
@@ -726,7 +736,7 @@ func (s *Server) addServiceLog(tw *tar.Writer) {
 	}
 
 	if err := addTarBytes(tw, "logs/service.txt", []byte(sb.String())); err != nil {
-		log.Printf("[Export] add logs/service.txt: %v", err)
+		log.Print("[Export] add logs/service.txt failed")
 	}
 }
 
@@ -736,21 +746,20 @@ func (s *Server) addSystemFiles(tw *tar.Writer) {
 	if path := s.ownCACertPath(); path != "" {
 		data, err := os.ReadFile(path)
 		if err != nil {
-			log.Printf("[Export] read CA cert %s: %v", path, err)
+			log.Print("[Export] read service CA cert failed")
 		} else if err := addTarBytes(tw, "system/ca.pem", data); err != nil {
-			log.Printf("[Export] add system/ca.pem: %v", err)
+			log.Print("[Export] add system/ca.pem failed")
 		}
 	}
 
 	if data, err := os.ReadFile("/etc/resolv.conf"); err == nil {
 		if err := addTarBytes(tw, "system/resolv.conf", data); err != nil {
-			log.Printf("[Export] add system/resolv.conf: %v", err)
+			log.Print("[Export] add system/resolv.conf failed")
 		}
 	}
 }
 
-// diagSettings is a copy of datastore.Settings with secrets zeroed out so the
-// struct can be marshalled into the archive without exposing credentials.
+// diagSettings selects the settings included in the diagnostic archive.
 type diagSettings struct {
 	ServerURL              string         `json:"server_url"`
 	HTTPSServerURL         string         `json:"https_server_url,omitempty"`
@@ -776,12 +785,9 @@ type diagSettings struct {
 	TuneInStreamFormats    string         `json:"tunein_stream_formats,omitempty"`
 }
 
-// addSettingsJSON serialises the service settings into the archive as
-// settings.json. OAuth client secrets are replaced with "[REDACTED]" so the
-// file is safe to share.
 // addActivityLog bundles the local admin-UI activity log (announcement
 // dismissals, and any other kind recorded via datastore.RecordActivity)
-// into the diagnostic archive verbatim, one file per event — same idea as
+// into the diagnostic archive, one file per event, like
 // the per-device XML bundling above, but for stats/activity/. This is what
 // makes the "local-only, but included in an explicitly-triggered diagnostic
 // export" claim in DIAGNOSTIC-EXPORT.md actually true. A missing directory
@@ -802,47 +808,41 @@ func (s *Server) addActivityLog(tw *tar.Writer) {
 			return err
 		}
 
-		if d.IsDir() {
+		if !d.Type().IsRegular() || filepath.Ext(d.Name()) != ".json" {
 			return nil
 		}
 
 		data, readErr := os.ReadFile(path)
 		if readErr != nil {
-			log.Printf("[Export] read activity log %s: %v", sanitizeLog(path), readErr)
+			log.Print("[Export] read activity log failed")
+
 			return nil
 		}
 
 		rel, relErr := filepath.Rel(s.ds.DataDir, path)
 		if relErr != nil {
-			log.Printf("[Export] rel path for %s: %v", sanitizeLog(path), relErr)
+			log.Print("[Export] resolve activity log path failed")
+
 			return nil
 		}
 
-		if addErr := addTarBytes(tw, rel, data); addErr != nil {
-			log.Printf("[Export] add %s: %v", sanitizeLog(rel), addErr)
+		if addErr := addTarBytes(tw, filepath.ToSlash(rel), data); addErr != nil {
+			log.Print("[Export] add diagnostic entry failed")
 		}
 
 		return nil
 	})
 	if walkErr != nil {
-		log.Printf("[Export] walk activity log: %v", walkErr)
+		log.Print("[Export] walk activity log failed")
 	}
 }
 
 func (s *Server) addSettingsJSON(tw *tar.Writer) {
 	st, err := s.ds.GetSettings()
 	if err != nil {
-		log.Printf("[Export] get settings: %v", err)
+		log.Print("[Export] get settings failed")
 
 		return
-	}
-
-	redact := func(v string) string {
-		if v != "" {
-			return "[REDACTED]"
-		}
-
-		return ""
 	}
 
 	// st.HTTPServerURL is the HTTPS override (empty = derive). Report the
@@ -866,10 +866,10 @@ func (s *Server) addSettingsJSON(tw *tar.Writer) {
 		InternalPaths:          st.InternalPaths,
 		Shortcuts:              st.Shortcuts,
 		SpotifyClientID:        st.SpotifyClientID,
-		SpotifyClientSecret:    redact(st.SpotifyClientSecret),
+		SpotifyClientSecret:    st.SpotifyClientSecret,
 		SpotifyRedirectURI:     st.SpotifyRedirectURI,
 		AmazonClientID:         st.AmazonClientID,
-		AmazonClientSecret:     redact(st.AmazonClientSecret),
+		AmazonClientSecret:     st.AmazonClientSecret,
 		AmazonRedirectURI:      st.AmazonRedirectURI,
 		TrustForwardedHeaders:  st.TrustForwardedHeaders,
 		TrustedProxyCIDRs:      st.TrustedProxyCIDRs,
@@ -878,55 +878,46 @@ func (s *Server) addSettingsJSON(tw *tar.Writer) {
 
 	data, err := json.MarshalIndent(ds, "", "  ")
 	if err != nil {
-		log.Printf("[Export] marshal settings: %v", err)
+		log.Print("[Export] marshal settings failed")
 
 		return
 	}
 
 	if err := addTarBytes(tw, "settings.json", data); err != nil {
-		log.Printf("[Export] add settings.json: %v", err)
+		log.Print("[Export] add settings.json failed")
 	}
 }
 
-// secretEnvKeywords lists substrings that, if present in an env-var name,
-// cause the variable to be omitted from the diagnostic export.
-var secretEnvKeywords = []string{
-	"secret", "password", "passwd", "token", "apikey", "api_key",
-	"credential", "auth", "private", "passphrase",
-}
-
-// addEnvVars appends a filtered list of environment variables to the archive
-// as env.txt. Variables whose names suggest credentials are omitted.
+// addEnvVars includes known service configuration keys. Arbitrary names
+// cannot establish whether an environment variable contains credentials.
 func addEnvVars(tw *tar.Writer) {
-	raw := os.Environ()
-	sort.Strings(raw)
+	names := []string{
+		"BIND_ADDR", "DATA_DIR", "DEPLOYMENT_MODE", "DISCOVERY_ENABLED",
+		"DISCOVERY_INTERVAL", "DISCOVERY_SCAN_INTERVAL", "DISCOVERY_SUBNETS",
+		"DNS_BIND_ADDR", "DNS_UPSTREAM", "ENABLE_DNS_DISCOVERY", "HTTPS_PORT",
+		"HTTPS_SERVER_URL", "LOG_PROXY_BODY", "MIGRATION_DRY_RUN", "MIGRATION_ENABLED",
+		"PLAYER_ENABLED", "PORT", "RECORD_INTERACTIONS", "REDACT_PROXY_LOGS",
+		"SERVER_URL", "SOUNDTOUCH_LOG_BUFFER_LINES", "UPDATE_CHECK_ENABLED",
+	}
 
-	var lines []string
-
-	for _, kv := range raw {
-		name := strings.ToLower(strings.SplitN(kv, "=", 2)[0])
-		skip := false
-
-		for _, kw := range secretEnvKeywords {
-			if strings.Contains(name, kw) {
-				skip = true
-
-				break
-			}
-		}
-
-		if !skip {
-			lines = append(lines, kv)
+	var out strings.Builder
+	for _, name := range names {
+		if value, ok := os.LookupEnv(name); ok && !strings.ContainsAny(value, "\r\n") {
+			_, _ = fmt.Fprintf(&out, "%s=%s\n", name, redactDiagnosticValue(value))
 		}
 	}
 
-	data := []byte(strings.Join(lines, "\n") + "\n")
-	if err := addTarBytes(tw, "env.txt", data); err != nil {
-		log.Printf("[Export] add env.txt: %v", err)
+	if err := addTarBytes(tw, "env.txt", []byte(out.String())); err != nil {
+		log.Print("[Export] add environment failed")
 	}
 }
 
 func addTarBytes(tw *tar.Writer, name string, data []byte) error {
+	data, ok := redactDiagnosticEntry(name, data)
+	if !ok {
+		return nil
+	}
+
 	hdr := &tar.Header{
 		Name:    name,
 		Mode:    0o644,
@@ -955,7 +946,7 @@ func (s *Server) buildDiagnosticReport(redirectCfgs map[string]*redirectConfig) 
 
 	devices, err := s.ds.ListAllDevices()
 	if err != nil {
-		log.Printf("[Export] list devices: %v", err)
+		log.Print("[Export] list devices failed")
 
 		return report
 	}
@@ -984,9 +975,9 @@ func (s *Server) buildDiagnosticReport(redirectCfgs map[string]*redirectConfig) 
 			}
 		}
 
-		if presets, err := s.ds.GetPresets(dev.AccountID, dev.DeviceID); err == nil {
-			for i := range presets {
-				p := &presets[i]
+		if snapshot, err := s.ds.ReadPresetSnapshot(dev.AccountID, dev.DeviceID); err == nil {
+			for i := range snapshot.Presets {
+				p := &snapshot.Presets[i]
 				dd.Presets = append(dd.Presets, presetDiagnostic{
 					Slot:     p.ButtonNumber,
 					Name:     p.Name,

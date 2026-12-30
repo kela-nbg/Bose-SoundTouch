@@ -10,6 +10,7 @@ import (
 	"log"
 	"math/big"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"time"
 
@@ -228,21 +229,50 @@ func (s *Server) HandleMargeAccountDevices(w http.ResponseWriter, r *http.Reques
 
 // HandleMargePowerOn handles the Marge power on request.
 func (s *Server) HandleMargePowerOn(w http.ResponseWriter, r *http.Request) {
+	s.handleMargePowerOn(w, r, func(target string) {
+		go s.PrimeDeviceWithSpotify(target)
+	})
+}
+
+func powerOnSpotifyTarget(remoteAddr string) string {
+	peer, err := netip.ParseAddrPort(remoteAddr)
+	if err != nil || peer.Port() == 0 || peer.Addr().Zone() != "" {
+		return ""
+	}
+
+	ip := peer.Addr().Unmap()
+	if !ip.IsGlobalUnicast() {
+		return ""
+	}
+
+	if ip.Is4() {
+		first := ip.As4()[0]
+		if first == 0 || first >= 240 {
+			return ""
+		}
+	}
+
+	return ip.String()
+}
+
+func (s *Server) handleMargePowerOn(w http.ResponseWriter, r *http.Request, prime func(string)) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		log.Printf("[Marge] Failed to read power_on body: %v", err)
+		log.Print("[Marge] Failed to read power_on body")
 		w.WriteHeader(http.StatusOK)
 
 		return
 	}
 
+	// Credential delivery uses the socket peer. The middleware-resolved
+	// client address and the reported device IP serve other purposes.
+	target := powerOnSpotifyTarget(r.RemoteAddr)
 	var req models.CustomerSupportRequest
 	if err := xml.Unmarshal(body, &req); err != nil {
-		log.Printf("[Marge] Failed to parse power_on body: %v", err)
+		log.Print("[Marge] Failed to parse power_on body")
 
-		// Fallback to remote address if body parsing fails
-		if host := clientHost(r); host != "" {
-			go s.PrimeDeviceWithSpotify(host)
+		if target != "" {
+			prime(target)
 		}
 
 		w.WriteHeader(http.StatusOK)
@@ -286,29 +316,13 @@ func (s *Server) HandleMargePowerOn(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Prefer the TCP source address over the body's self-reported IP for
-	// any outbound credential push. The body field is attacker-controllable
-	// (a malicious LAN-resident speaker can set it to any value), while
-	// clientHost(r) is the actual peer — and if the service runs behind a
-	// trusted reverse proxy, the ClientIP middleware has already populated
-	// the context from X-Forwarded-For. We log when the two
-	// disagree so the discrepancy is investigable but never trust the body.
-	remoteHost := clientHost(r)
-
-	if deviceIP != "" && remoteHost != "" && deviceIP != remoteHost {
-		log.Printf("[Marge] power_on body IP %q differs from TCP source %q for device %s — using TCP source for credential push",
-			sanitizeLog(deviceIP), sanitizeLog(remoteHost), sanitizeLog(deviceID))
-	}
-
-	target := remoteHost
-	if target == "" {
-		// RemoteAddr was unparseable (shouldn't happen under net/http) —
-		// fall back to the body so we don't silently skip the push.
-		target = deviceIP
-	}
-
 	if target != "" {
-		go s.PrimeDeviceWithSpotify(target)
+		if deviceIP != "" && deviceIP != target {
+			log.Printf("[Marge] power_on body IP %q differs from TCP source %q for device %s",
+				sanitizeLog(deviceIP), sanitizeLog(target), sanitizeLog(deviceID))
+		}
+
+		prime(target)
 	}
 
 	w.WriteHeader(http.StatusOK)
